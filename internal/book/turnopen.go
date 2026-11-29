@@ -214,24 +214,49 @@ func tailTurnPhase(path string, now time.Time) (open, decisive bool) {
 // readTurnPhase returns event time separately from file mtime. A truncated or
 // unreadable tail cannot provide an idle verdict to unattended callers.
 func readTurnPhase(path string) (int, time.Time, error) {
+	scan, err := readTurnScan(path)
+	return scan.verdict, scan.stamp, err
+}
+
+// turnScan is everything one pass over a transcript tail yields. verdict and
+// stamp are the phase (see tailTurnPhase); the other two fields only describe,
+// they never change the phase.
+type turnScan struct {
+	verdict int
+	stamp   time.Time
+	// turnStart is the timestamp of the record that opened the turn still
+	// open at the end of the tail, zero when the last turn is closed. It is
+	// what lets a queue reason say how long an agent has been working.
+	turnStart time.Time
+	// turnStartExact is false when the tail window began inside that turn, so
+	// turnStart is only a lower bound of its age.
+	turnStartExact bool
+	// authFailedAt is the newest main-chain API error that is an
+	// authentication failure ("Login expired · Please run /login") and that no
+	// real answer followed. Zero when there is none.
+	authFailedAt time.Time
+}
+
+// readTurnScan is readTurnPhase with the descriptive fields, cached together.
+func readTurnScan(path string) (turnScan, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return turnNone, time.Time{}, err
+		return turnScan{verdict: turnNone}, err
 	}
 	turnPhases.Lock()
 	entry, ok := turnPhases.entries[path]
 	turnPhases.Unlock()
 	if ok && entry.size == info.Size() && entry.modified.Equal(info.ModTime()) {
-		return entry.verdict, entry.stamp, entry.err
+		return entry.scan, entry.err
 	}
-	verdict, stamp, err := scanTurnPhase(path)
+	scan, err := scanTurn(path)
 	turnPhases.Lock()
 	if len(turnPhases.entries) > 256 {
 		turnPhases.entries = map[string]turnPhaseEntry{}
 	}
-	turnPhases.entries[path] = turnPhaseEntry{size: info.Size(), modified: info.ModTime(), verdict: verdict, stamp: stamp, err: err}
+	turnPhases.entries[path] = turnPhaseEntry{size: info.Size(), modified: info.ModTime(), scan: scan, err: err}
 	turnPhases.Unlock()
-	return verdict, stamp, err
+	return scan, err
 }
 
 // turnPhases caches readTurnPhase by path, size and modification time: the
@@ -245,31 +270,36 @@ var turnPhases = struct {
 type turnPhaseEntry struct {
 	size     int64
 	modified time.Time
-	verdict  int
-	stamp    time.Time
+	scan     turnScan
 	err      error
 }
 
 func scanTurnPhase(path string) (int, time.Time, error) {
+	scan, err := scanTurn(path)
+	return scan.verdict, scan.stamp, err
+}
+
+func scanTurn(path string) (turnScan, error) {
+	none := turnScan{verdict: turnNone}
 	file, err := os.Open(path)
 	if err != nil {
-		return turnNone, time.Time{}, err
+		return none, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return turnNone, time.Time{}, err
+		return none, err
 	}
 	if info.Size() > 0 {
 		last := make([]byte, 1)
 		if _, err := file.ReadAt(last, info.Size()-1); err != nil || last[0] != '\n' {
-			return turnNone, time.Time{}, fmt.Errorf("incomplete transcript tail")
+			return none, fmt.Errorf("incomplete transcript tail")
 		}
 	}
 	partial := info.Size() > turnOpenTailBytes
 	if partial {
 		if _, err = file.Seek(info.Size()-turnOpenTailBytes, io.SeekStart); err != nil {
-			return turnNone, time.Time{}, err
+			return none, err
 		}
 	}
 	scanner := bufio.NewScanner(file)
@@ -286,6 +316,8 @@ func scanTurnPhase(path string) (int, time.Time, error) {
 	sawRequest, prompt := false, false
 	var manualCompactAt time.Time
 	compactSummary := false
+	var turnStart, authFailedAt time.Time
+	turnStartExact, sawClose := false, !partial
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if at, ok := apiRequestTime(line); ok {
@@ -315,7 +347,7 @@ func scanTurnPhase(path string) (int, time.Time, error) {
 							compactSummary = true
 						}
 						if compactSummary && row.Type == "user" && !row.IsMeta && !ts.Before(manualCompactAt) && compactCommandCompleted(row.Message.Content) {
-							verdict, stamp = turnClosedVerdict, ts
+							verdict, stamp, turnStart, sawClose = turnClosedVerdict, ts, time.Time{}, true
 							manualCompactAt = time.Time{}
 							continue
 						}
@@ -326,9 +358,24 @@ func scanTurnPhase(path string) (int, time.Time, error) {
 						}
 					}
 				}
+				if !row.IsSidechain && row.Type == "assistant" {
+					// An authentication failure is recorded as a synthetic
+					// assistant message; any real answer after it means the
+					// session can talk to the API again.
+					if row.IsAPIErrorMessage && apiErrorKind(row.Error) == authFailedError {
+						authFailedAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
+					} else if !row.IsAPIErrorMessage {
+						authFailedAt = time.Time{}
+					}
+				}
 				if v, ts := classifyTurnRecordValue(row); v != turnNone {
 					verdict = v
 					stamp, _ = time.Parse(time.RFC3339Nano, ts)
+					if v == turnClosedVerdict {
+						turnStart, sawClose = time.Time{}, true
+					} else if turnStart.IsZero() {
+						turnStart, turnStartExact = stamp, sawClose
+					}
 					prompt = row.Type == "user" && v == turnOpenVerdict && !toolResult(row.Message.Content)
 					if row.Type == "assistant" && v == turnOpenVerdict && row.Message.StopReason != "tool_use" {
 						verdict = turnUncertainVerdict
@@ -338,12 +385,31 @@ func scanTurnPhase(path string) (int, time.Time, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return turnNone, time.Time{}, err
+		return none, err
 	}
 	if verdict == turnOpenVerdict && prompt && sawRequest && !stamp.IsZero() && lastRequest.Before(stamp) {
 		verdict = turnUnsentVerdict
 	}
-	return verdict, stamp, nil
+	return turnScan{verdict: verdict, stamp: stamp, turnStart: turnStart, turnStartExact: turnStartExact, authFailedAt: authFailedAt}, nil
+}
+
+// authFailedError is the "error" value Claude Code puts on the synthetic
+// assistant record of a request refused for authentication ("Login expired ·
+// Please run /login", "Not logged in", "OAuth session expired"), measured on
+// Claude Code 2.1.332. The record carries stop_reason "stop_sequence" and a
+// system/turn_duration follows it, so the turn is closed; what this marks is
+// that the NEXT prompt will fail the same way until the login is renewed.
+const authFailedError = "authentication_failed"
+
+// apiErrorKind decodes the "error" field of a transcript record. It is kept raw
+// in turnRecord because other record kinds may carry an object there, and a
+// type mismatch must not make the whole record undecodable.
+func apiErrorKind(raw json.RawMessage) string {
+	var kind string
+	if json.Unmarshal(raw, &kind) != nil {
+		return ""
+	}
+	return kind
 }
 
 // apiRequestPrefix opens every "api-request" record Claude Code writes when it
@@ -394,7 +460,12 @@ type turnRecord struct {
 	// IsCompactSummary marks the "This session is being continued..." user record
 	// that /compact writes. It is not a prompt anyone is answering.
 	IsCompactSummary bool `json:"isCompactSummary"`
-	CompactMetadata  struct {
+	// IsAPIErrorMessage marks the synthetic assistant record Claude Code writes
+	// when a request failed for good (authentication, usage limit, server
+	// unreachable after retries); Error names the failure.
+	IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
+	Error             json.RawMessage `json:"error"`
+	CompactMetadata   struct {
 		Trigger string `json:"trigger"`
 	} `json:"compactMetadata"`
 	// Timestamp is when the record was RECORDED (not written — a streamed answer's

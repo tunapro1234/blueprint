@@ -89,6 +89,9 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 		// app-server truth source and must keep failing closed, so it is not
 		// rescued here.
 		rescueStaleOpenTurn(a, screen)
+		if !screen {
+			applyClaudeLoginHold(a, process.PID, a.ObservedAt)
+		}
 	}
 	if summary, ok := bptmux.ClaudePermissionPrompt(pane); ok {
 		a.State, a.Source, a.Reason = "blocked", "pane", bptmux.BlockedByPermission+" ("+summary+")"
@@ -413,13 +416,22 @@ func runtimeBlockReason(name string, fleet Fleet, state cache.State, force bool)
 	if a.Reason == "" && a.ThreadID != "" && (a.State == "idle" || (force && a.State == "working" && state.Runtime != "hermes")) {
 		return ""
 	}
+	if a.Reason == reasonLoginExpired && a.ThreadID != "" {
+		// A forced message is the operator's way past a hold bp may have
+		// misjudged; it goes in as it did before the hold existed.
+		if force {
+			return ""
+		}
+		return reasonLoginExpired
+	}
 	reason := "runtime " + a.State
 	switch {
 	case a.Reason != "":
 		reason += ": " + a.Reason
 	case a.State == "working":
-		// A plain running turn carries no detail of its own.
-		reason += " (turn in progress)"
+		// A plain running turn says since when, so a sender can tell a long
+		// turn from a stuck one (bp qstat shows the same reason).
+		reason += turnInProgress(a)
 	}
 	if a.RecoveryHint != "" {
 		reason += "; " + a.RecoveryHint
@@ -516,8 +528,8 @@ func claudeRuntimeBound(agent Agent, a *cache.Activity, liveID string) cache.Sta
 	state = cache.ReadClaudePath(path)
 	state.Runtime = "claude"
 	a.ThreadID, a.TranscriptPath, a.Binding = strings.TrimSuffix(filepath.Base(path), ".jsonl"), path, binding
-	phase, stamp, err := readTurnPhase(path)
-	phase = settleUnsent(phase, stamp, a.ObservedAt)
+	scan, err := readTurnScan(path)
+	phase, stamp := settleUnsent(scan.verdict, scan.stamp, a.ObservedAt), scan.stamp
 	if !stamp.IsZero() {
 		a.LastEventAt = &stamp
 	}
@@ -535,6 +547,10 @@ func claudeRuntimeBound(agent Agent, a *cache.Activity, liveID string) cache.Sta
 	a.State, a.Source = "idle", "transcript"
 	if busy {
 		a.State = "working"
+		if !scan.turnStart.IsZero() {
+			since := scan.turnStart
+			a.TurnOpenSince, a.TurnOpenSinceLowerBound = &since, !scan.turnStartExact
+		}
 	}
 	return state
 }
@@ -567,7 +583,10 @@ func DeliveryBindingProbe(paths []string) func(string) string {
 		client := bptmux.New()
 		state := RuntimeFor(ctx, client, fleet, name)
 		a := state.Activity
-		if a == nil || a.ThreadID == "" || a.Binding == "" || a.Reason != "" || (a.State != "idle" && a.State != "working") {
+		// A login hold says nothing about who owns the pane, so it does not
+		// withhold the binding a forced message needs (runtimeBlockReason).
+		loginHeld := a != nil && a.State == "blocked" && a.Reason == reasonLoginExpired
+		if a == nil || a.ThreadID == "" || a.Binding == "" || (a.Reason != "" && !loginHeld) || (a.State != "idle" && a.State != "working" && !loginHeld) {
 			return ""
 		}
 		process, err := client.PaneProcess(ctx, name)

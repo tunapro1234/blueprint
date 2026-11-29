@@ -55,6 +55,31 @@ an explicit peer/channel idempotency key that survives completed delivery.
 Cancellation takes the dispatcher lock. If a send is in progress, cancellation
 reports refusal rather than claiming the recipient can no longer receive it.
 
+## Waiting for the target
+
+A message waits while its target cannot take it, and the queue record names
+why (`bp q`, `bp qstat`):
+
+- `runtime working (turn in progress since HH:MM)`: the transcript shows a turn
+  that started then and has not ended. `or earlier` means the turn began before
+  the part of the transcript bp reads. The time changes only when a new turn
+  starts, so a reason that keeps the same time while the pane is idle points at
+  a stuck turn, not a busy agent. A turn whose last record is older than 15
+  minutes no longer counts as working when the pane shows no spinner.
+- `target login expired; waiting for re-login`: the newest request of a Claude
+  session was refused for authentication. Claude Code records this as a
+  synthetic assistant message (`isApiErrorMessage`, `error:
+  "authentication_failed"`, text such as "Login expired · Please run /login")
+  and closes the turn, so the pane looks idle; a message pasted there is only
+  answered by the same error. The hold ends when the transcript shows a real
+  answer, when the credentials file of the pane's Claude configuration
+  directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`) is written after the
+  failure, or one hour after it. bp holds nothing when it cannot find that file.
+  `--force-busy` passes the hold.
+- `queued: <id> is ahead` and `queued: <id> was delivered in this pass`: the
+  line waits for its head, and at most one message per target is pasted per
+  dispatch pass (every 30 seconds); look at the head's reason.
+
 ## Sender evidence
 
 Normal messages cannot leave with a bare unknown sender. `bp whoami` reports the

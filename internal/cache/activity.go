@@ -19,5 +19,11 @@ type Activity struct {
 	LastTurnError      bool       `json:"last_turn_error,omitempty"`
 	ScreenBusy         *bool      `json:"screen_busy,omitempty"`
 	TurnBusy           *bool      `json:"turn_busy,omitempty"`
-	DeliveryBlocked    bool       `json:"delivery_blocked"`
+	// TurnOpenSince is when the turn still open in the transcript began (the
+	// prompt or first record of it). TurnOpenSinceLowerBound marks a value read
+	// from a tail window that began inside the turn: the turn is at least that
+	// old.
+	TurnOpenSince           *time.Time `json:"turn_open_since,omitempty"`
+	TurnOpenSinceLowerBound bool       `json:"turn_open_since_lower_bound,omitempty"`
+	DeliveryBlocked         bool       `json:"delivery_blocked"`
 }

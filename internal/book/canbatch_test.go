@@ -44,7 +44,7 @@ func TestDeliveryWitnessFindsEveryMemberOfACombinedPaste(t *testing.T) {
 		t.Fatal("fixture: the long member must exceed the probe")
 	}
 	id := "b123.5.abcdef"
-	combined := msgq.CombinedText(id, members)
+	combined := msgq.CombinedText(id, "", members)
 	queued := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	for _, form := range []string{"lf", "cr"} {
 		t.Run(form, func(t *testing.T) {

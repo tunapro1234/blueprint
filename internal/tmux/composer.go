@@ -499,7 +499,13 @@ func classifyPaste(pane string, texts []string) (pasteVerdict, string) {
 // msgq mints through CombinedPasteMarked so the two cannot drift apart.
 const combinedPasteID = `b[0-9a-z]+(?:-[0-9]+)*\.[0-9]+\.[0-9a-f]{6}`
 
-var combinedPasteMark = regexp.MustCompile(`\[batch` + combinedPasteID + `:[0-9]+messagesdeliveredtogether\]|\[message[0-9]+of[0-9]+,batch` + combinedPasteID + `\]`)
+// combinedPasteHighlight is the header's optional suffix naming members from
+// highlighted senders: "; from <label>: message 2, 4", once per label. A
+// sender label never holds brackets or line breaks (messagetext.Label), and
+// whitespace is stripped before matching.
+const combinedPasteHighlight = `(?:;from[^\[\]\n]+?:message[0-9]+(?:,[0-9]+)*)*`
+
+var combinedPasteMark = regexp.MustCompile(`\[batch` + combinedPasteID + `:[0-9]+messagesdeliveredtogether` + combinedPasteHighlight + `\]|\[message[0-9]+of[0-9]+,batch` + combinedPasteID + `\]`)
 
 // CombinedPasteMarked reports whether text holds a combined paste's header or
 // separator as the composer guard sees it (whitespace ignored).

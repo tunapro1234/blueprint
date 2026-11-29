@@ -2701,7 +2701,7 @@ func (a *app) allowForceBusy(who identity.Identity) error {
 	if forceIdentity {
 		// The daemon-child source is verified by process ancestry; the bridge's
 		// AGENT value alone no longer establishes one of these identities.
-		for _, allowed := range []string{root, "bp", "wa", "whatsapp"} {
+		for _, allowed := range append([]string{root, "bp"}, messagetext.HumanChannels()...) {
 			if who.Label == allowed {
 				return nil
 			}
@@ -2829,7 +2829,7 @@ func (a *app) prepareDispatch() {
 			a.queue.TurnOpen = book.TurnOpenProbe(a.config.Agentbooks, projects)
 			a.queue.RuntimeBlock = book.RuntimeBlockProbe(a.config.Agentbooks)
 			a.queue.Binding = book.DeliveryBindingProbe(a.config.Agentbooks)
-			a.queue.Batch = msgq.BatchConfig{Enabled: a.config.Delivery.Batch, MaxMessages: a.config.Delivery.BatchMaxMessages, MaxBytes: a.config.Delivery.BatchMaxBytes, Targets: a.config.Delivery.BatchTargets}
+			a.queue.Batch = msgq.BatchConfig{Enabled: a.config.Delivery.Batch, MaxMessages: a.config.Delivery.BatchMaxMessages, MaxBytes: a.config.Delivery.BatchMaxBytes, Targets: a.config.Delivery.BatchTargets, Highlight: a.config.Delivery.BatchHighlight}
 			a.queue.CanBatch = book.CanBatch
 			a.queue.BatchGate = a.queue.CLIBatchCheck()
 			if a.config.StateDir != "" {

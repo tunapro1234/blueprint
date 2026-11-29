@@ -90,7 +90,7 @@ func New(logger *log.Logger, cfg config.Config) *Service {
 	queue.Binding = book.DeliveryBindingProbe(cfg.Agentbooks)
 	// Combined delivery (off unless the config turns it on) and the agents it
 	// may reach.
-	queue.Batch = msgq.BatchConfig{Enabled: cfg.Delivery.Batch, MaxMessages: cfg.Delivery.BatchMaxMessages, MaxBytes: cfg.Delivery.BatchMaxBytes, Targets: cfg.Delivery.BatchTargets}
+	queue.Batch = msgq.BatchConfig{Enabled: cfg.Delivery.Batch, MaxMessages: cfg.Delivery.BatchMaxMessages, MaxBytes: cfg.Delivery.BatchMaxBytes, Targets: cfg.Delivery.BatchTargets, Highlight: cfg.Delivery.BatchHighlight}
 	queue.CanBatch = book.CanBatch
 	// A delivery pass slower than this is reported once per slowPassEvery.
 	queue.SlowPass = time.Minute

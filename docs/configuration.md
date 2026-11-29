@@ -396,11 +396,22 @@ delivery:
   batchMaxMessages: 10   # members per prompt, head included
   batchMaxBytes: 12000   # combined text, header and separators included
   batchTargets: []       # exact agent names; empty or absent means every agent
+  batchHighlight: [wa, whatsapp]  # exact sender labels the header names
 ```
 
 `0` (or an absent key) means the default shown; a negative value is a
 configuration error, and so is an empty or space-padded name in
-`batchTargets`. The daemon reads the setting at start. What may join, what
+`batchTargets` or `batchHighlight`.
+
+`batchHighlight` lists sender labels, matched exactly against a message's
+stored sender (`wa`, `relay-agent`, `cron?:job.sh` and labels with spaces are
+all fine; brackets and line breaks are not). Messages from these senders keep
+their place in the prompt, and the header names them:
+`[batch <id>: 5 messages delivered together; from whatsapp: message 2, 4; from relay-agent: message 5]`.
+Absent, it is the human-channel identities (`wa`, `whatsapp`); present, it
+replaces them, and `[]` turns highlighting off. The header is fixed when the
+paste is formed and stored with every member, so a CLI and the daemon with
+different settings still rebuild the same text. The daemon reads the setting at start. What may join, what
 always goes alone and how each message keeps its own record are in
 [message delivery](message-delivery.md#combined-delivery).
 
@@ -416,15 +427,18 @@ turning `delivery.batch` on. Before a downgrade, turn it off and wait until
 `bp q` shows no pending record naming a batch, then install the older binary.
 bp guards what it can see:
 
-- The daemon writes `.batch-capable.json` (its pid, process start time and
-  start time) into the queue directory when it starts. A CLI pass starts a
-  combined paste only while that daemon is still running; otherwise it
-  delivers one message per paste.
+- The daemon writes `.batch-capable.json` (format version, its pid, process
+  start time and start time) into the queue directory when it starts. A CLI
+  pass starts a combined paste only while that daemon is still running and
+  wrote the version the CLI knows; otherwise it delivers one message per
+  paste.
 - The daemon starts combined pastes only while the executable it was started
   from is unchanged on disk; after an upgrade or downgrade of that file it
   delivers one message per paste until it is restarted.
 - Every queue record and `messages.jsonl` line a current bp writes carries
-  `"fmt": 1`; an older bp writes them without it. With batching on, each
+  `"fmt": 2`; an older bp writes them without it or with a lower number (1:
+  a bp from before `batchHighlight`, which would drop the stored header
+  highlight when it rewrites a record). With batching on, each
   dispatch pass looks for such writes made after the daemon started (pending
   records by modification time, the last 64 KiB of the message log by finish
   time). The latest one goes into `.older-writer.json`, and no process starts

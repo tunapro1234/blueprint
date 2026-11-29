@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,12 @@ type BatchInfo struct {
 	// witness window of the members runs from here, so every member of one
 	// paste settles in the same pass.
 	At float64 `json:"at"`
+	// Highlight is the header's suffix naming members from highlighted
+	// senders ("; from whatsapp: message 2, 4"), or "" for none. It is fixed
+	// when the paste is formed and every rebuild reads it from here, never
+	// from the config of the process doing the rebuild. A record without it
+	// rebuilds to the plain header, as written by bp before the field.
+	Highlight string `json:"highlight,omitempty"`
 }
 
 // BatchConfig turns combined delivery on and bounds it. The zero value is off,
@@ -48,6 +55,10 @@ type BatchConfig struct {
 	// Targets, when not empty, limits combined pastes to these agents (exact
 	// names). Every other target gets one record per paste.
 	Targets []string
+	// Highlight lists the sender labels (exact) whose messages the header
+	// names, so they stand out among agent traffic. Nil or empty: none. The
+	// config supplies messagetext.HumanChannels when it does not say.
+	Highlight []string
 }
 
 // covers reports whether combined pastes may go to target.
@@ -100,8 +111,37 @@ func fromDisk(message Message) Message {
 // batchHeader and batchSeparator are bp's own words in a combined paste. Both
 // carry the batch id, so two combined texts differ from their first line and a
 // member's separator plus its text identifies that member inside THIS paste.
-func batchHeader(id string, n int) string {
-	return fmt.Sprintf("[batch %s: %d messages delivered together]", id, n)
+func batchHeader(id string, n int, highlight string) string {
+	return fmt.Sprintf("[batch %s: %d messages delivered together%s]", id, n, highlight)
+}
+
+// highlightNote is the header suffix for members whose sender is in labels:
+// "; from <label>: message 2, 4" per label, labels in order of first
+// appearance, positions 1-based as in the separators. "" when none is.
+func highlightNote(froms, labels []string) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	wanted := map[string]bool{}
+	for _, label := range labels {
+		wanted[label] = true
+	}
+	var order []string
+	positions := map[string][]string{}
+	for i, from := range froms {
+		if !wanted[from] {
+			continue
+		}
+		if _, seen := positions[from]; !seen {
+			order = append(order, from)
+		}
+		positions[from] = append(positions[from], strconv.Itoa(i+1))
+	}
+	var b strings.Builder
+	for _, label := range order {
+		b.WriteString("; from " + label + ": message " + strings.Join(positions[label], ", "))
+	}
+	return b.String()
 }
 
 func batchSeparator(id string, i, n int) string {
@@ -112,9 +152,9 @@ func batchSeparator(id string, i, n int) string {
 // transcript witness finds each member inside it, recovery recognises it in a
 // composer, and BatchInfo.Hash was taken over it. Each member keeps its wire
 // verbatim, sender prefix included, so every part stays attributable.
-func combineWires(id string, wires []string) string {
+func combineWires(id, highlight string, wires []string) string {
 	var b strings.Builder
-	b.WriteString(batchHeader(id, len(wires)))
+	b.WriteString(batchHeader(id, len(wires), highlight))
 	for i, wire := range wires {
 		b.WriteString("\n\n")
 		b.WriteString(batchSeparator(id, i+1, len(wires)))
@@ -126,7 +166,9 @@ func combineWires(id string, wires []string) string {
 
 // CombinedText is the text one combined paste puts into a pane, for readers
 // outside the queue (tests of the transcript witness).
-func CombinedText(id string, wires []string) string { return combineWires(id, wires) }
+func CombinedText(id, highlight string, wires []string) string {
+	return combineWires(id, highlight, wires)
+}
 
 func batchHash(text string) string {
 	sum := sha256.Sum256([]byte(text))
@@ -430,7 +472,7 @@ func (q *Queue) batchText(info BatchInfo, line *lineState) (text string, known, 
 		return "", false, false, false, false
 	}
 	same := func(m Message) bool {
-		return m.Batch != nil && m.Batch.ID == info.ID && m.Batch.Hash == info.Hash
+		return m.Batch != nil && m.Batch.ID == info.ID && m.Batch.Hash == info.Hash && m.Batch.Highlight == info.Highlight
 	}
 	wires := make([]string, 0, len(info.Members))
 	for _, id := range info.Members {
@@ -466,7 +508,7 @@ func (q *Queue) batchText(info BatchInfo, line *lineState) (text string, known, 
 		}
 		wires = append(wires, member.Wire())
 	}
-	text = combineWires(info.ID, wires)
+	text = combineWires(info.ID, info.Highlight, wires)
 	if batchHash(text) != info.Hash {
 		return "", false, false, false, delivered
 	}
@@ -588,6 +630,7 @@ func (q *Queue) collectBatch(head record, line *lineState, paneAnsi, binding str
 	members := []record{head}
 	ids := []string{head.ID}
 	wires := []string{head.Wire()}
+	froms := []string{head.From}
 	for _, follower := range line.records[at+1:] {
 		if len(members) >= maxMessages || line.consumed[follower.ID] || !q.batchable(follower) {
 			break
@@ -599,12 +642,14 @@ func (q *Queue) collectBatch(head record, line *lineState, paneAnsi, binding str
 		}
 		next := append(append([]string(nil), wires...), follower.Wire())
 		nextIDs := append(append([]string(nil), ids...), follower.ID)
+		nextFroms := append(append([]string(nil), froms...), follower.From)
 		// The id deliverBatch mints later differs only in its hash, never in
-		// its length, so the size test is exact.
-		if len(combineWires(newBatchID(head.ID, nextIDs, q.Now()), next)) > maxBytes {
+		// its length, and the header's highlight depends only on the member
+		// set, so the size test is exact.
+		if len(combineWires(newBatchID(head.ID, nextIDs, q.Now()), highlightNote(nextFroms, q.Batch.Highlight), next)) > maxBytes {
 			break
 		}
-		members, ids, wires = append(members, follower), nextIDs, next
+		members, ids, wires, froms = append(members, follower), nextIDs, next, nextFroms
 	}
 	if len(members) < 2 || !q.batchAllowed(report) {
 		return nil
@@ -628,13 +673,15 @@ func (q *Queue) deliverBatch(ctx context.Context, target Target, members []recor
 	head := members[0]
 	ids := make([]string, len(members))
 	wires := make([]string, len(members))
+	froms := make([]string, len(members))
 	for i, member := range members {
-		ids[i], wires[i] = member.ID, member.Wire()
+		ids[i], wires[i], froms[i] = member.ID, member.Wire(), member.From
 	}
 	now := q.Now()
 	id := newBatchID(head.ID, ids, now)
-	wire := combineWires(id, wires)
-	info := BatchInfo{ID: id, Members: ids, Hash: batchHash(wire), At: float64(now.UnixNano()) / 1e9}
+	highlight := highlightNote(froms, q.Batch.Highlight)
+	wire := combineWires(id, highlight, wires)
+	info := BatchInfo{ID: id, Members: ids, Hash: batchHash(wire), At: float64(now.UnixNano()) / 1e9, Highlight: highlight}
 	withBatch := func(m Message) Message {
 		batch := info
 		batch.Members = append([]string(nil), ids...)

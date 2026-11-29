@@ -90,7 +90,8 @@ func batchOf(t *testing.T, q *Queue, id string) BatchInfo {
 // pasted is the text the combined paste that member id went into put in the pane.
 func pasted(t *testing.T, q *Queue, id string, texts ...string) string {
 	t.Helper()
-	return combineWires(batchOf(t, q, id).ID, texts)
+	info := batchOf(t, q, id)
+	return combineWires(info.ID, info.Highlight, texts)
 }
 
 func noKeys(t *testing.T, target *fakeTarget, sends int) {
@@ -185,7 +186,7 @@ func TestBatchIDsNeverShareAPrefix(t *testing.T) {
 	if a == b {
 		t.Fatalf("the same head pasted twice got one id %q", a)
 	}
-	ta, tb := combineWires(a, batchTexts[:2]), combineWires(b, batchTexts[:2])
+	ta, tb := combineWires(a, "", batchTexts[:2]), combineWires(b, "", batchTexts[:2])
 	common := 0
 	for common < len(ta) && ta[common] == tb[common] {
 		common++
@@ -217,7 +218,7 @@ func TestBatchStopsAtTheByteCap(t *testing.T) {
 	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.Local)
 	q := batchQueue(t, &now, &transcriptWitness{})
 	ids := enqueueLine(t, q, &now, batchTexts[:3]...)
-	q.Batch.MaxBytes = len(combineWires(newBatchID(ids[0], ids[:2], now), batchTexts[:2]))
+	q.Batch.MaxBytes = len(combineWires(newBatchID(ids[0], ids[:2], now), "", batchTexts[:2]))
 	target := &fakeTarget{alive: true, pane: composerPane("")}
 	dispatchOnce(t, q, target)
 	if len(target.sent) != 1 || target.sent[0] != "target:"+pasted(t, q, ids[0], batchTexts[:2]...) {
@@ -512,11 +513,11 @@ func TestBatchMemberProbeIsSpecificToTheBatch(t *testing.T) {
 	if !ok || probe != "[message 2 of 3, batch b1.3.abcdef]\n"+batchTexts[1] {
 		t.Fatalf("probe=%q", probe)
 	}
-	other := combineWires("b1.3.fedcba", batchTexts[:3])
+	other := combineWires("b1.3.fedcba", "", batchTexts[:3])
 	if strings.Contains(other, probe) {
 		t.Fatal("another batch's text holds this member's probe")
 	}
-	if !strings.Contains(combineWires(info.ID, batchTexts[:3]), probe) {
+	if !strings.Contains(combineWires(info.ID, "", batchTexts[:3]), probe) {
 		t.Fatal("the batch's own text does not hold the probe")
 	}
 	if _, ok := memberProbe(info, "q9", batchTexts[1]); ok {
@@ -1478,7 +1479,7 @@ func TestOlderWriterStopsCombinedPastes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		if !strings.Contains(line, `"fmt":1`) {
+		if !strings.Contains(line, fmt.Sprintf(`"fmt":%d`, recordFormat)) {
 			t.Fatalf("log line without fmt: %s", line)
 		}
 	}

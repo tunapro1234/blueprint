@@ -33,8 +33,10 @@ import (
 // it can duplicate a message, never lose one.
 const batchMarkerName = ".batch-capable.json"
 
-// recordFormat is Message.Fmt and LogEntry.Fmt for this bp.
-const recordFormat = 1
+// recordFormat is Message.Fmt and LogEntry.Fmt for this bp. 2: batch
+// records may carry BatchInfo.Highlight, which a bp writing 1 drops when it
+// rewrites a record; its writes therefore count as an older bp's.
+const recordFormat = 2
 
 // olderWriterName records the last write by an older bp that a pass saw.
 const olderWriterName = ".older-writer.json"
@@ -50,8 +52,10 @@ type olderWriter struct {
 	What string  `json:"what"`
 }
 
-// batchMarkerVersion names the batch record format the marker vouches for.
-const batchMarkerVersion = 1
+// batchMarkerVersion names the batch record format the marker vouches for
+// (2: BatchInfo.Highlight). A CLI that knows another version starts no
+// combined paste under this daemon, and this CLI none under another.
+const batchMarkerVersion = 2
 
 type batchMarker struct {
 	Version int    `json:"version"`

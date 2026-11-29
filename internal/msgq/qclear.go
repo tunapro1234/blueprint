@@ -405,7 +405,7 @@ func (q *Queue) leftoverBatch(info BatchInfo) ([]leftoverMember, error) {
 			return nil, fmt.Errorf("member %s of batch %s: %v", id, info.ID, err)
 		}
 		lost := message.Batch == nil
-		if !lost && (message.Batch.ID != info.ID || message.Batch.Hash != info.Hash) {
+		if !lost && (message.Batch.ID != info.ID || message.Batch.Hash != info.Hash || message.Batch.Highlight != info.Highlight) {
 			return nil, fmt.Errorf("member %s no longer belongs to batch %s", id, info.ID)
 		}
 		members = append(members, leftoverMember{Message: message, path: path, pending: pending, lost: lost})
@@ -473,7 +473,7 @@ func (q *Queue) leftoverText(members []leftoverMember, info *BatchInfo) (string,
 	if info == nil {
 		return wires[0], wires, nil
 	}
-	text := combineWires(info.ID, wires)
+	text := combineWires(info.ID, info.Highlight, wires)
 	if batchHash(text) != info.Hash {
 		return "", nil, fmt.Errorf("the combined paste %s can no longer be rebuilt exactly", info.ID)
 	}

@@ -43,6 +43,9 @@ announce:
 #   batchMaxBytes: 12000
 #   # Only these agents (exact names); empty or absent means every agent.
 #   batchTargets: []
+#   # Senders (exact labels) the header names so their messages stand out;
+#   # absent means the human channels below, [] turns it off.
+#   batchHighlight: [wa, whatsapp]
 
 # Bottom bar: list order is display order. [] hides every widget.
 # ctx: context, temp: cache estimate/measurement age, queue: waiting messages,

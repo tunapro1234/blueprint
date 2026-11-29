@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"blueprint/internal/messagetext"
 	"blueprint/internal/ntfy"
 	"blueprint/internal/p2p"
 	"blueprint/internal/userhome"
@@ -104,6 +105,10 @@ type DeliveryConfig struct {
 	BatchMaxMessages int      `json:"batchMaxMessages" yaml:"batchMaxMessages"`
 	BatchMaxBytes    int      `json:"batchMaxBytes" yaml:"batchMaxBytes"`
 	BatchTargets     []string `json:"batchTargets,omitempty" yaml:"batchTargets,omitempty"`
+	// BatchHighlight lists the sender labels (exact) a combined paste's
+	// header names. Absent: messagetext.HumanChannels. Present, even empty,
+	// it replaces that default.
+	BatchHighlight []string `json:"batchHighlight" yaml:"batchHighlight"`
 }
 
 const (
@@ -340,6 +345,7 @@ type deliveryOverrides struct {
 	BatchMaxMessages *int      `json:"batchMaxMessages" yaml:"batchMaxMessages"`
 	BatchMaxBytes    *int      `json:"batchMaxBytes" yaml:"batchMaxBytes"`
 	BatchTargets     *[]string `json:"batchTargets" yaml:"batchTargets"`
+	BatchHighlight   *[]string `json:"batchHighlight" yaml:"batchHighlight"`
 }
 
 type lifecycleOverrides struct {
@@ -500,6 +506,11 @@ func loadWithWarning(getenv func(string) string, stat func(string) (os.FileInfo,
 			return Config{}, fmt.Errorf("parse %s: delivery: batchTargets must list exact agent names (empty or padded entry %q)", path, name)
 		}
 	}
+	for _, label := range result.Delivery.BatchHighlight {
+		if strings.TrimSpace(label) != label || label == "" || messagetext.Label(label) != nil {
+			return Config{}, fmt.Errorf("parse %s: delivery: batchHighlight must list exact sender labels (empty, padded or unusable entry %q)", path, label)
+		}
+	}
 	return result, nil
 }
 
@@ -563,7 +574,7 @@ func defaults(home string, legacy bool) Config {
 			Windows:          windows,
 			ClaudeAccounts:   DefaultClaudeAccounts(),
 			Announce:         AnnounceConfig{RatePerMinute: DefaultAnnounceRate},
-			Delivery:         DeliveryConfig{BatchMaxMessages: DefaultBatchMaxMessages, BatchMaxBytes: DefaultBatchMaxBytes},
+			Delivery:         DeliveryConfig{BatchMaxMessages: DefaultBatchMaxMessages, BatchMaxBytes: DefaultBatchMaxBytes, BatchHighlight: messagetext.HumanChannels()},
 			LocalObservation: true,
 			LocalMouse:       true,
 			UpdateCheck:      true,
@@ -581,7 +592,7 @@ func defaults(home string, legacy bool) Config {
 		Windows:          windows,
 		ClaudeAccounts:   DefaultClaudeAccounts(),
 		Announce:         AnnounceConfig{RatePerMinute: DefaultAnnounceRate},
-		Delivery:         DeliveryConfig{BatchMaxMessages: DefaultBatchMaxMessages, BatchMaxBytes: DefaultBatchMaxBytes},
+		Delivery:         DeliveryConfig{BatchMaxMessages: DefaultBatchMaxMessages, BatchMaxBytes: DefaultBatchMaxBytes, BatchHighlight: messagetext.HumanChannels()},
 		LocalObservation: true,
 		LocalMouse:       true,
 		UpdateCheck:      true,
@@ -621,6 +632,9 @@ func apply(result *Config, values overrides) {
 		}
 		if values.Delivery.BatchTargets != nil {
 			result.Delivery.BatchTargets = append([]string(nil), *values.Delivery.BatchTargets...)
+		}
+		if values.Delivery.BatchHighlight != nil {
+			result.Delivery.BatchHighlight = append([]string{}, *values.Delivery.BatchHighlight...)
 		}
 	}
 	if values.Lifecycle != nil && values.Lifecycle.EphemeralDefault != nil {

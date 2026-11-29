@@ -319,7 +319,22 @@ func TestDeliveryBatchConfig(t *testing.T) {
 	if cfg, err := write("config.json", `{"delivery":{"batch":true,"batchTargets":[]}}`); err != nil || len(cfg.Delivery.BatchTargets) != 0 {
 		t.Fatalf("empty batchTargets = %+v, %v", cfg.Delivery, err)
 	}
+	// batchHighlight: absent means the human channels; present replaces them,
+	// an empty list turns highlighting off; labels are kept exactly.
+	if cfg, err := write("config.yaml", "updateCheck: false\n"); err != nil || !reflect.DeepEqual(cfg.Delivery.BatchHighlight, []string{"wa", "whatsapp"}) {
+		t.Fatalf("default batchHighlight = %q, %v", cfg.Delivery.BatchHighlight, err)
+	}
+	if cfg, err := write("config.yaml", "delivery:\n  batchHighlight: [whatsapp, relay-agent, \"cron?:job.sh\", night shift]\n"); err != nil ||
+		!reflect.DeepEqual(cfg.Delivery.BatchHighlight, []string{"whatsapp", "relay-agent", "cron?:job.sh", "night shift"}) {
+		t.Fatalf("batchHighlight = %q, %v", cfg.Delivery.BatchHighlight, err)
+	}
+	if cfg, err := write("config.json", `{"delivery":{"batchHighlight":[]}}`); err != nil || cfg.Delivery.BatchHighlight == nil || len(cfg.Delivery.BatchHighlight) != 0 {
+		t.Fatalf("empty batchHighlight = %q, %v", cfg.Delivery.BatchHighlight, err)
+	}
 	for _, bad := range []struct{ name, text string }{
+		{"config.yaml", "delivery:\n  batchHighlight: [\"\"]\n"},
+		{"config.json", `{"delivery":{"batchHighlight":["whatsapp "]}}`},
+		{"config.json", `{"delivery":{"batchHighlight":["a[b]"]}}`},
 		{"config.yaml", "delivery:\n  batchMaxMessages: -1\n"},
 		{"config.json", `{"delivery":{"batchMaxBytes":-5}}`},
 		{"config.yaml", "delivery:\n  batchTargets: [\"\"]\n"},
@@ -365,7 +380,8 @@ func TestExampleShipsDeliveryCommentedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := LoadHome(home)
-	if err != nil || cfg.Delivery.Batch || cfg.Delivery.BatchMaxMessages != DefaultBatchMaxMessages || cfg.Delivery.BatchMaxBytes != DefaultBatchMaxBytes || len(cfg.Delivery.BatchTargets) != 0 {
+	if err != nil || cfg.Delivery.Batch || cfg.Delivery.BatchMaxMessages != DefaultBatchMaxMessages || cfg.Delivery.BatchMaxBytes != DefaultBatchMaxBytes || len(cfg.Delivery.BatchTargets) != 0 ||
+		!reflect.DeepEqual(cfg.Delivery.BatchHighlight, []string{"wa", "whatsapp"}) {
 		t.Fatalf("uncommented block = %+v, %v\n%s", cfg.Delivery, err, strings.Join(block, "\n"))
 	}
 }

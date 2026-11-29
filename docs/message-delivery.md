@@ -87,7 +87,8 @@ ten minutes.
 ## Combined delivery
 
 Off by default (`delivery.batch`, see [configuration](configuration.md);
-`delivery.batchTargets` limits it to named agents). When it is on and a Claude
+`delivery.batchTargets` limits it to named agents, `delivery.batchHighlight`
+picks the senders the header names). When it is on and a Claude
 agent frees up, the plain local messages waiting next in
 its line go in as ONE prompt instead of one message per dispatch pass:
 
@@ -100,6 +101,14 @@ its line go in as ONE prompt instead of one message per dispatch pass:
 [message 2 of 3, batch b123.3.4f0c2a]
 [sender-b] second message, verbatim
 ...
+```
+
+When members come from highlighted senders (by default the human channels
+`wa` and `whatsapp`), the header names them, and the order stays the line
+order:
+
+```
+[batch b123.5.4f0c2a: 5 messages delivered together; from whatsapp: message 2, 4; from relay-agent: message 5]
 ```
 
 Each part is the message exactly as it would have been pasted alone, sender

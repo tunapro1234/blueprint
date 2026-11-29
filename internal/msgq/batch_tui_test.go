@@ -455,7 +455,7 @@ func TestEveryBatchIDShapeIsSeenByTheGuard(t *testing.T) {
 	digest := fmt.Sprintf("qp%x", [32]byte{1, 2, 3})
 	for _, head := range []string{"q000000001", "q123456789", "q123456789-1", "q123456789-23", digest} {
 		id := newBatchID(head, []string{head, "q2", "q3"}, at)
-		combined := combineWires(id, batchTexts[:3])
+		combined := combineWires(id, "", batchTexts[:3])
 		for _, line := range strings.Split(combined, "\n") {
 			if !strings.HasPrefix(line, "[batch ") && !strings.HasPrefix(line, "[message ") {
 				continue
@@ -464,5 +464,52 @@ func TestEveryBatchIDShapeIsSeenByTheGuard(t *testing.T) {
 				t.Errorf("head %s: the guard misses %q", head, line)
 			}
 		}
+	}
+}
+
+// The real classifier with a highlighted header: recovery finishes the exact
+// combined text with one Enter, and once the records lose their batch (an
+// older bp rewrote them) the guard still recognises the paste: no key.
+func TestHighlightedCombinedPasteOnTheRealClassifier(t *testing.T) {
+	for _, stripped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stripped=%v", stripped), func(t *testing.T) {
+			now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.Local)
+			transcript := &transcriptWitness{}
+			q := batchQueue(t, &now, transcript)
+			q.Batch.Highlight = highlightLabels
+			texts := append([]string{"[whatsapp] synthetic note from a person ✅ with a wide glyph"}, highlightTexts[2:4]...)
+			ids := enqueueLine(t, q, &now, texts...)
+			pane := &tuiTarget{q: q, sticky: true, transcript: transcript}
+			dispatchTUI(t, q, pane)
+			combined := pasted(t, q, ids[0], texts...)
+			if !strings.Contains(strings.SplitN(combined, "\n", 2)[0], "; from whatsapp: message 1; from relay-agent: message 3]") || pane.composer != combined {
+				t.Fatalf("fixture: composer=%q", pane.composer)
+			}
+			pane.sticky, pane.keys = false, nil
+			q.Batch.Highlight = nil
+			if stripped {
+				for _, id := range ids {
+					stripBatch(t, q, id)
+				}
+			}
+			for _, step := range []time.Duration{screenSettleGrace + time.Second, time.Minute, 5 * time.Minute} {
+				now = now.Add(step)
+				dispatchTUI(t, q, pane)
+			}
+			if stripped {
+				if len(pane.keys) != 0 || pane.composer != combined {
+					t.Fatalf("keys=%q on a paste whose records lost the batch", pane.keys)
+				}
+				return
+			}
+			if len(pane.keys) != 1 || pane.keys[0] != "Enter" || pane.copies(texts[1]) != 1 {
+				t.Fatalf("keys=%q copies=%d", pane.keys, pane.copies(texts[1]))
+			}
+			for _, id := range ids {
+				if status, done := q.Finished(id); !done || !strings.HasPrefix(status, "delivered") {
+					t.Fatalf("%s: status=%q done=%v", id, status, done)
+				}
+			}
+		})
 	}
 }

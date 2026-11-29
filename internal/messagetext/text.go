@@ -30,6 +30,11 @@ func Validate(texts ...string) error {
 	return nil
 }
 
+// HumanChannels returns the sender labels of the channels that carry messages
+// from people rather than agents (the WhatsApp bridge signs as either). The
+// force-busy allowlist and the default highlight of combined pastes use it.
+func HumanChannels() []string { return []string{"wa", "whatsapp"} }
+
 // Label is one envelope field, never additional lines or closing brackets.
 // This validates representation; it does not authenticate the sender.
 func Label(label string) error {

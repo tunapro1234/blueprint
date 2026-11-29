@@ -92,7 +92,21 @@ func TestCombinedPasteIsForeignToTheSendPath(t *testing.T) {
 			}
 		}
 	}
-	for _, text := range []string{"[batch b1.2.abcdef 2 messages]", "[message 1 of 2, batch q1.2.abcdef]", "[message 1 of 2, batch b1.2.abcde]"} {
+	// Highlighted headers, every label shape a sender may have, header alone.
+	for _, suffix := range []string{"; from whatsapp: message 2", "; from relay-agent: message 1, 3", "; from cron?:job.sh: message 2; from night shift: message 4, 5"} {
+		for _, id := range []string{"b1.5.abcdef", "b123456789-1.5.abcdef"} {
+			if header := "[batch " + id + ": 5 messages delivered together" + suffix + "]"; !CombinedPasteMarked(header) {
+				t.Errorf("guard misses %q", header)
+			}
+		}
+	}
+	for _, text := range []string{
+		"[batch b1.2.abcdef: 2 messages delivered together; from whatsapp]",
+		"[batch b1.2.abcdef: 2 messages delivered together; from : message 2]",
+		"[batch b1.2.abcdef: 2 messages delivered together; hello]",
+		"[batch b1.2.abcdef: 2 messages delivered together; from whatsapp: message two]",
+		"[batch b1.2.abcdef: 2 messages delivered together; from [x]: message 2]",
+		"[batch b1.2.abcdef 2 messages]", "[message 1 of 2, batch q1.2.abcdef]", "[message 1 of 2, batch b1.2.abcde]"} {
 		if CombinedPasteMarked(text) {
 			t.Errorf("guard matched a malformed mark %q", text)
 		}

@@ -163,7 +163,7 @@ func recordUsage(cache *UsageCache, now time.Time, usage *Usage, err error) *Usa
 			cache.PrevFiveHour, cache.PrevFetchedAt = prev, cache.FetchedAt
 		}
 		cache.Usage, cache.FetchedAt = usage, now
-		cache.Error, cache.Failures, cache.BackoffUntil = "", 0, time.Time{}
+		cache.Error, cache.Failures, cache.BackoffUntil, cache.Unauthorized = "", 0, time.Time{}, 0
 		return cache
 	}
 	cache.Failures++
@@ -185,6 +185,11 @@ func recordUsage(cache *UsageCache, now time.Time, usage *Usage, err error) *Usa
 	}
 	cache.Error = kind
 	cache.BackoffUntil = now.Add(wait)
+	if kind == "http-401" {
+		cache.Unauthorized++
+	} else {
+		cache.Unauthorized = 0
+	}
 	return cache
 }
 

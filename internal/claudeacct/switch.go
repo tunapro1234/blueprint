@@ -51,6 +51,9 @@ type SwitchResult struct {
 	Captured  bool   `json:"captured,omitempty"`
 	Displaced string `json:"displaced,omitempty"`
 	Refreshed bool   `json:"refreshed,omitempty"`
+	// KeptStored is set when the live login had no refresh token, so it was
+	// not captured over the stored copy of the account it replaced.
+	KeptStored bool `json:"keptStored,omitempty"`
 }
 
 // ErrNoTarget means no stored account is eligible.
@@ -352,13 +355,20 @@ func (m *Manager) activate(ctx context.Context, accounts *Accounts, n int, coold
 	case current != nil && current.Number == n:
 		return result, fmt.Errorf("slot %d is already the active Claude login", n)
 	case current != nil && live.parsed != nil:
-		if err := m.Store.WriteCredentials(current.Number, live.parsed); err != nil {
+		err := m.Store.WriteCredentials(current.Number, live.parsed)
+		switch {
+		case errors.Is(err, ErrDropsRefreshToken):
+			// Claude Code cleared this login (its refresh was rejected);
+			// keep the stored copy rather than overwrite it with nothing.
+			result.KeptStored = true
+		case err != nil:
 			return result, fmt.Errorf("capture the live login into slot %d: %w", current.Number, err)
+		default:
+			if err := m.Store.WriteAccount(current.Number, live.account); err != nil {
+				return result, fmt.Errorf("capture the live account into slot %d: %w", current.Number, err)
+			}
+			result.Captured = true
 		}
-		if err := m.Store.WriteAccount(current.Number, live.account); err != nil {
-			return result, fmt.Errorf("capture the live account into slot %d: %w", current.Number, err)
-		}
-		result.Captured = true
 	case live.creds.exists || live.hasIdentity:
 		reason := "live login belongs to no stored slot"
 		if !live.hasIdentity {

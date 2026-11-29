@@ -205,6 +205,10 @@ type Decision struct {
 	ActiveWindow string  `json:"activeWindow,omitempty"`
 	TargetMax    float64 `json:"targetMax,omitempty"`
 	TargetWindow string  `json:"targetWindow,omitempty"`
+	// DeadReason is set when the active account's login is dead: the
+	// decision then ignores thresholds and the cooldown (see
+	// decideDeadActive).
+	DeadReason string `json:"deadReason,omitempty"`
 	// candidates, when set, are the switch targets best first; otherwise
 	// candidatesFor ranks them by the policy.
 	candidates []int
@@ -543,12 +547,25 @@ func (m *Manager) AutoOnce(ctx context.Context, opts AutoOptions) (AutoResult, e
 		}
 	}
 	now := m.now()
-	if !opts.DryRun && recordUsedUp(&state, accounts, active, opts.Policy, now) {
+	dead := ""
+	if current := accounts.Slot(active); current != nil {
+		dead = activeDeadReason(accounts, current, live, now)
+		if dead != "" && !opts.DryRun && markDead(current, dead) {
+			if err := m.Store.Save(accounts); err != nil {
+				return result, err
+			}
+		}
+	}
+	if dead == "" && !opts.DryRun && recordUsedUp(&state, accounts, active, opts.Policy, now) {
 		if err := m.Store.SaveAutoState(state); err != nil {
 			return result, err
 		}
 	}
-	result.Decision = Decide(accounts, active, state, opts.Policy, now)
+	if dead != "" {
+		result.Decision = decideDeadActive(accounts, active, dead, state, opts.Policy, now)
+	} else {
+		result.Decision = Decide(accounts, active, state, opts.Policy, now)
+	}
 	if result.Decision.Action != AutoSwitch || opts.DryRun {
 		return result, nil
 	}
@@ -557,6 +574,9 @@ func (m *Manager) AutoOnce(ctx context.Context, opts AutoOptions) (AutoResult, e
 	if err != nil {
 		if errors.Is(err, ErrNoTarget) {
 			result.Decision.Action, result.Decision.Reason = AutoNoTarget, err.Error()
+			if dead != "" {
+				result.Decision.Reason = "active account's login is dead (" + DeadReasonText(dead) + ") and " + err.Error()
+			}
 			return result, nil
 		}
 		return result, err
@@ -590,10 +610,16 @@ func (m *Manager) PollOnce(ctx context.Context, every time.Duration, max int) ([
 		return nil, err
 	}
 	polled := pollOrder(accounts, active, m.now(), every, max, 0)
-	if len(polled) == 0 {
+	if len(polled) > 0 {
+		m.refreshUsage(ctx, accounts, live, polled)
+	}
+	marked := false
+	if current := accounts.Slot(active); current != nil {
+		marked = markDead(current, activeDeadReason(accounts, current, live, m.now()))
+	}
+	if len(polled) == 0 && !marked {
 		return nil, nil
 	}
-	m.refreshUsage(ctx, accounts, live, polled)
 	return polled, m.Store.Save(accounts)
 }
 

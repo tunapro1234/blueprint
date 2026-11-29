@@ -1182,6 +1182,43 @@ func AuthExpired(pane string) bool {
 	return false
 }
 
+var loginExpiredReply = harness.ClaudeScreen.LoginExpiredReply
+
+// LoginExpired reports whether the newest status line Claude Code printed in
+// the conversation (the last line starting with its ● bullet above the live
+// composer) is "Login expired · Please run /login": the agent's latest turn
+// was refused for want of a login. A user message after it (a ❯ row) means
+// the agent has not answered since, so the pane says nothing either way. A
+// ● line later than the banner (any reply) means the login works again.
+//
+// Unlike AuthExpired this reads the conversation, not the footer: Claude Code
+// prints the banner as a reply. The whole line must be the banner, so prose
+// that quotes it does not match.
+func LoginExpired(pane string) bool {
+	lines := strings.Split(strings.TrimRight(pane, "\n"), "\n")
+	composer := -1
+	for i, line := range lines {
+		if promptLine.MatchString(line) {
+			composer = i
+		}
+	}
+	if composer < 0 {
+		return false
+	}
+	for i := composer - 1; i >= 0; i-- {
+		clean := ansiSeq.ReplaceAllString(lines[i], "")
+		if promptLine.MatchString(clean) {
+			return false
+		}
+		trimmed := strings.TrimSpace(clean)
+		if !strings.HasPrefix(trimmed, authStatusBullet) {
+			continue
+		}
+		return loginExpiredReply.MatchString(trimmed)
+	}
+	return false
+}
+
 // UsageLimitReason returns a readable reason only when a Claude composer is
 // present and its live footer contains the anchored usage-limit notice. The
 // transcript above the composer is deliberately excluded.

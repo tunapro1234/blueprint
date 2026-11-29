@@ -53,6 +53,9 @@ type UsageCache struct {
 	Error        string    `json:"error,omitempty"`
 	Failures     int       `json:"failures,omitempty"`
 	BackoffUntil time.Time `json:"backoffUntil,omitempty"`
+	// Unauthorized counts the consecutive fetches the usage endpoint refused
+	// with HTTP 401 (any other answer resets it).
+	Unauthorized int `json:"unauthorized,omitzero"`
 	// PrevFiveHour and PrevFetchedAt are the five-hour utilization of the
 	// fetch before FetchedAt, kept only while both fetches saw the same
 	// window, so the burn rate can be estimated.
@@ -110,6 +113,13 @@ type AutoState struct {
 	// account. The interleave switch order returns to such an account once
 	// that reset has passed.
 	UsedUp map[string]time.Time `json:"usedUp,omitempty"`
+	// DeadNoticed records, per slot number, when bp reported that slot's
+	// login dead (see Manager.DeathNotices), so each death is reported once,
+	// across daemon restarts. A slot leaves it when its login works again.
+	DeadNoticed map[string]time.Time `json:"deadNoticed,omitempty"`
+	// DeadNoticesSince is when death notices started on this store; slots
+	// already dead then are recorded without a notice.
+	DeadNoticesSince time.Time `json:"deadNoticesSince,omitzero"`
 }
 
 // Store is <stateDir>/claude-accounts.
@@ -225,8 +235,21 @@ func (s *Store) ReadAccount(n int) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
-// WriteCredentials stores the account-owned part of creds in slot n.
+// ErrDropsRefreshToken refuses to replace a stored login that has a refresh
+// token with credentials that have none: Claude Code empties the tokens of a
+// login whose refresh was rejected, and copying that over a slot would turn a
+// stored login that may still work into one that certainly does not.
+var ErrDropsRefreshToken = errors.New("the new credentials have no refresh token; the stored login that has one is kept")
+
+// WriteCredentials stores the account-owned part of creds in slot n. It
+// never replaces stored credentials that have a refresh token with
+// credentials that have none (ErrDropsRefreshToken).
 func (s *Store) WriteCredentials(n int, creds *Credentials) error {
+	if creds.Tokens().RefreshToken == "" {
+		if old, err := s.ReadCredentials(n); err == nil && old.Tokens().RefreshToken != "" {
+			return ErrDropsRefreshToken
+		}
+	}
 	if err := ensurePrivateDir(s.slotDir(n)); err != nil {
 		return err
 	}

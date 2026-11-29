@@ -414,6 +414,9 @@ func (a *app) printSwitchNotes(result claudeacct.SwitchResult) {
 	if result.Displaced != "" {
 		fmt.Fprintf(a.out, "the previous live login was not a stored account; kept a copy at %s\n", result.Displaced)
 	}
+	if result.KeptStored && result.From != 0 {
+		fmt.Fprintf(a.out, "the live login had no refresh token (Claude Code cleared it); slot %d keeps its stored login\n", result.From)
+	}
 }
 
 func (a *app) accountRemove(m *claudeacct.Manager, args []string) error {
@@ -556,6 +559,9 @@ func (a *app) accountAuto(m *claudeacct.Manager, args []string) error {
 			}
 		} else {
 			a.printAutoResult(result, opts.DryRun)
+			if opts.DryRun {
+				a.printDeathPreview(m, result.Decision)
+			}
 		}
 		switch result.Decision.Action {
 		case claudeacct.AutoSwitch:
@@ -600,19 +606,45 @@ func (a *app) accountAuto(m *claudeacct.Manager, args []string) error {
 
 func (a *app) printAutoResult(result claudeacct.AutoResult, dryRun bool) {
 	d := result.Decision
+	from := d.ActiveUsage()
+	if d.DeadReason != "" {
+		from = "login dead: " + d.DeadReason
+	}
 	switch d.Action {
 	case claudeacct.AutoSwitch:
 		if dryRun || result.Switched == nil {
-			fmt.Fprintf(a.out, "would switch from slot %d (%s) to slot %d (%s): %s\n", d.From, d.ActiveUsage(), d.To, d.TargetUsage(), d.Reason)
+			fmt.Fprintf(a.out, "would switch from slot %d (%s) to slot %d (%s): %s\n", d.From, from, d.To, d.TargetUsage(), d.Reason)
 			return
 		}
 		a.printSwitchNotes(*result.Switched)
 		fmt.Fprintf(a.out, "switched from slot %d (%s) to slot %d (%s); running Claude agents pick it up on their next request\n",
-			d.From, d.ActiveUsage(), result.Switched.To.Number, result.Switched.To.Email)
+			d.From, from, result.Switched.To.Number, result.Switched.To.Email)
 	case claudeacct.AutoNoTarget:
 		fmt.Fprintf(a.out, "no viable account to switch to: %s\n", d.Reason)
 	default:
 		fmt.Fprintf(a.out, "nothing to do: %s\n", d.Reason)
+	}
+}
+
+// printDeathPreview says which dead logins the daemon would alert about on
+// its next pass (a dry run records nothing).
+func (a *app) printDeathPreview(m *claudeacct.Manager, d claudeacct.Decision) {
+	notices, err := m.DeathNotices(a.ctx, true)
+	if err != nil {
+		fmt.Fprintf(a.err, "dead-login alerts: %v\n", err)
+		return
+	}
+	activeListed := false
+	for _, n := range notices {
+		activeListed = activeListed || n.Slot.Number == d.From
+		if n.Known {
+			fmt.Fprintf(a.out, "slot %d is dead (%s) and would be recorded as already dead; no alert\n", n.Slot.Number, n.Slot.DeadReason)
+			continue
+		}
+		fmt.Fprintf(a.out, "would alert: slot %d login is dead (%s)\n", n.Slot.Number, n.Slot.DeadReason)
+	}
+	if d.DeadReason != "" && !activeListed {
+		fmt.Fprintf(a.out, "would alert: slot %d (active) login is dead (%s), unless already alerted\n", d.From, d.DeadReason)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"blueprint/internal/book"
 	"blueprint/internal/buildinfo"
 	"blueprint/internal/cache"
+	"blueprint/internal/claudeacct"
 	bpconfig "blueprint/internal/config"
 	"blueprint/internal/release"
 	"blueprint/internal/userhome"
@@ -146,6 +147,11 @@ func doctor(cfg bpconfig.Config, configErr error, args []string) error {
 		add("agentbook", err, fmt.Sprintf("%d agents, coordinator %s; bp book --json shows source paths", len(fleet.Agents), fleet.Root))
 		if err == nil {
 			checks = append(checks, doctorRuntimeChecks(cfg, fleet, agentName)...)
+		}
+	}
+	if configErr == nil {
+		if check, ok := doctorClaudeAccountCheck(cfg); ok {
+			checks = append(checks, check)
 		}
 	}
 	home, _ := userhome.Dir()
@@ -535,6 +541,42 @@ func doctorNativeTitleAdoptionHint(agentName, title string, agentbooks []string)
 // doctorTmuxClaudeEnvCheck flags a tmux server whose global environment holds a
 // Claude Code session's identity (the server was started from inside a Claude
 // command). bp launches scrub it, but panes opened by hand still inherit it.
+// doctorClaudeAccountCheck reports the active stored Claude account, and
+// fails when its login is dead. Nothing is fetched: it reads the stored
+// state and the live credentials file. Without stored accounts there is no
+// check.
+func doctorClaudeAccountCheck(cfg bpconfig.Config) (doctorCheck, bool) {
+	if cfg.StateDir == "" {
+		return doctorCheck{}, false
+	}
+	manager := newAccountManager(cfg)
+	if _, err := os.Stat(filepath.Join(manager.Store.Root(), "accounts.json")); err != nil {
+		return doctorCheck{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	view, err := manager.Overview(ctx, claudeacct.OverviewOptions{})
+	if err != nil {
+		return doctorCheck{Name: "claude_account", OK: true, Warning: true, Detail: "stored Claude accounts unreadable: " + err.Error()}, true
+	}
+	if len(view.Slots) == 0 {
+		return doctorCheck{}, false
+	}
+	if line := claudeacct.DeadActiveLine(view); line != "" {
+		return doctorCheck{Name: "claude_account", Detail: line, Next: fmt.Sprintf("bp account switch, or claude /login and bp account add --slot %d", view.LiveSlot)}, true
+	}
+	usable := 0
+	for _, s := range view.Slots {
+		if s.Usable() {
+			usable++
+		}
+	}
+	if view.LiveSlot == 0 {
+		return doctorCheck{Name: "claude_account", OK: true, Warning: true, Detail: fmt.Sprintf("the live Claude login is not a stored account; %d of %d stored accounts usable", usable, len(view.Slots))}, true
+	}
+	return doctorCheck{Name: "claude_account", OK: true, Detail: fmt.Sprintf("slot %d active, token %s; %d of %d stored accounts usable", view.LiveSlot, view.LiveToken, usable, len(view.Slots))}, true
+}
+
 func doctorTmuxClaudeEnvCheck(ctx context.Context, client *bptmux.Client) (doctorCheck, bool) {
 	found, err := client.GlobalClaudeSessionEnv(ctx)
 	if err != nil || len(found) == 0 {

@@ -140,6 +140,20 @@ func readLogin(paths ClaudePaths) (*liveLogin, error) {
 	return live, nil
 }
 
+// ownsLineage reports whether stored credentials hold the refresh token the
+// live login holds. Claude Code owns that token: refreshing it from the
+// stored copy would rotate it under Claude Code, whose next refresh would
+// then be rejected and leave every agent logged out. This guards a stored
+// copy that the live identity does not name (an unreadable or half-written
+// global config) from being refreshed as if it were inactive.
+func (l *liveLogin) ownsLineage(creds *Credentials) bool {
+	if l == nil || l.parsed == nil || creds == nil {
+		return false
+	}
+	rt := l.parsed.Tokens().RefreshToken
+	return rt != "" && creds.Tokens().RefreshToken == rt
+}
+
 // liveSlot is the stored slot matching the live identity, or nil.
 func (l *liveLogin) liveSlot(accounts *Accounts) *Slot {
 	if !l.hasIdentity {
@@ -375,13 +389,16 @@ type SlotView struct {
 
 // Overview is what list and status show.
 type Overview struct {
-	ConfigHome   string     `json:"configHome"`
-	GlobalConfig string     `json:"globalConfig"`
-	Live         *Identity  `json:"live,omitempty"`
-	LiveSlot     int        `json:"liveSlot,omitempty"`
-	LiveToken    string     `json:"liveToken"`
-	Slots        []SlotView `json:"slots"`
-	Now          time.Time  `json:"now"`
+	ConfigHome   string    `json:"configHome"`
+	GlobalConfig string    `json:"globalConfig"`
+	Live         *Identity `json:"live,omitempty"`
+	LiveSlot     int       `json:"liveSlot,omitempty"`
+	LiveToken    string    `json:"liveToken"`
+	// ActiveDead is the dead reason of the active account's login, empty
+	// while it works (see DeadActiveLine).
+	ActiveDead string     `json:"activeDead,omitempty"`
+	Slots      []SlotView `json:"slots"`
+	Now        time.Time  `json:"now"`
 }
 
 // OverviewOptions selects how much network a listing may use.
@@ -447,6 +464,7 @@ func (m *Manager) overview(accounts *Accounts, live *liveLogin) *Overview {
 	current := live.liveSlot(accounts)
 	if current != nil {
 		view.LiveSlot = current.Number
+		view.ActiveDead = activeDeadReason(accounts, current, live, now)
 	}
 	switch {
 	case live.parsed != nil:
@@ -503,7 +521,7 @@ func (m *Manager) refreshUsage(ctx context.Context, accounts *Accounts, live *li
 			continue
 		}
 		creds, err := m.Store.ReadCredentials(n)
-		if err != nil {
+		if err != nil || live.ownsLineage(creds) {
 			continue
 		}
 		tokens := creds.Tokens()

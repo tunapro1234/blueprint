@@ -39,6 +39,8 @@ func FormatDuration(d time.Duration) string {
 // liveTokenStatus describes the live login. bp never refreshes it.
 func liveTokenStatus(t Tokens, now time.Time) string {
 	switch {
+	case t.RefreshToken == "" && t.AccessToken == "":
+		return "login cleared (no refresh token)"
 	case t.AccessToken == "":
 		return "missing"
 	case t.ExpiresAt <= 0:
@@ -143,6 +145,25 @@ func RenderList(w io.Writer, o *Overview) {
 	if o.LiveSlot == 0 {
 		fmt.Fprintln(w, liveSummary(o))
 	}
+	if line := DeadActiveLine(o); line != "" {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// DeadActiveLine is the one line that says the active account's login is
+// dead, with what to do; empty while it is not.
+func DeadActiveLine(o *Overview) string {
+	if o == nil || o.ActiveDead == "" {
+		return ""
+	}
+	label := fmt.Sprintf("slot %d", o.LiveSlot)
+	for _, s := range o.Slots {
+		if s.Active {
+			label = slotLabel(s.Slot) + " " + s.Email
+		}
+	}
+	return fmt.Sprintf("ACTIVE ACCOUNT LOGIN IS DEAD: %s, %s; agents on it see \"Login expired\". Switch away (bp account switch) or log in again (claude /login, then bp account add --slot %d)",
+		label, DeadReasonText(o.ActiveDead), o.LiveSlot)
 }
 
 func liveSummary(o *Overview) string {
@@ -163,6 +184,9 @@ func RenderStatus(w io.Writer, o *Overview, auto AutoState) {
 		if o.Slots[i].Active {
 			active = &o.Slots[i]
 		}
+	}
+	if line := DeadActiveLine(o); line != "" {
+		fmt.Fprintln(w, line)
 	}
 	if active == nil {
 		fmt.Fprintln(w, liveSummary(o))

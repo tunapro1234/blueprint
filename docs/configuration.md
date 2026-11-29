@@ -289,6 +289,52 @@ shows, per account, why it is due (`five-hour window not running` or `weekly
 window not running`) and, with weekly pings or the weekly-active scope, when
 its seven-day window resets.
 
+### Dead logins
+
+A Claude login dies when its refresh token is rejected. Claude Code then
+empties the tokens in its credentials file, and every agent on that login
+answers "Login expired · Please run /login" until someone logs in again. With
+`autoSwitch` on, the daemon handles a dead login on its own; there is no
+setting.
+
+- **Dead active account.** The active account counts as dead when its live
+  credentials file has no refresh token (Claude Code cleared it), when the
+  file is gone, when bp already recorded the slot dead, or when the usage
+  endpoint refused the live access token (HTTP 401) on two fetches in a row
+  while it answered another account. Network errors, timeouts, 429 and 5xx
+  never count. The next pass switches at once to the best usable account in
+  the usual order, ignoring `threshold` and `cooldownMinutes`; when every
+  usable account is at its limit it takes the one with the most room. When no
+  other account is usable it says so in the log every 10 minutes and tries
+  again on every pass.
+- **One alert per death.** When any stored account dies, the daemon sends one
+  message to the coordinator (the first agentbook's orchestrator, as other
+  watchdogs do) and an ntfy notification, naming the slot, the reason,
+  whether bp switched away from it, and how to bring it back: `claude /login`
+  as that account, then `bp account add --slot N`. The record is kept in
+  `auto-state.json`, so a restart does not repeat it; an account that comes
+  back and dies again is reported again. Accounts that were already dead when
+  the daemon first ran this check are logged once and not alarmed about.
+- **Agents that say "Login expired".** Every 5 minutes the daemon reads the
+  Claude panes that run on the default login (panes bound to an account with
+  `bp account bind` run on their own profile and are left out). When two or
+  more of them show "Login expired · Please run /login" as their newest reply
+  on two sweeps in a row, it checks the active login at once: a dead login is
+  switched away from now; a login that still works (or that bp cannot check)
+  is reported once, until the panes recover. Replies left on screen from
+  before the last switch or login do not count.
+- **Stored logins are kept.** bp never overwrites a stored login that has a
+  refresh token with one that has none (a cleared live login captured at
+  switch time); the switch then says the stored login was kept. bp also never
+  refreshes a stored copy that holds the live login's refresh token: that
+  token belongs to Claude Code.
+
+`bp account status`, `bp account list` and `bp doctor` (check
+`claude_account`) show a dead active account on one line starting with
+`ACTIVE ACCOUNT LOGIN IS DEAD`. `bp account auto --once --dry-run` shows the
+decision and which dead accounts the daemon would alert about, and changes
+nothing.
+
 ## Turning off new Codex sessions
 
 An installation that has moved its agents off Codex can say so once:

@@ -1082,6 +1082,9 @@ func (m *Manager) keepAliveToken(ctx context.Context, accounts *Accounts, s, cur
 	}
 	tokens := creds.Tokens()
 	if expiresWithin(tokens, now, refreshMargin) {
+		if live.ownsLineage(creds) {
+			return "", "the stored login is the live one; only Claude Code refreshes it"
+		}
 		slot := accounts.Slot(s.Number)
 		rotated, err := m.refreshStored(ctx, slot, creds)
 		*changed = true

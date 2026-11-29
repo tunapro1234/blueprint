@@ -47,6 +47,11 @@ var ClaudeScreen = struct {
 	// menu entry that turns Remote Control off.
 	RemoteControlDisconnectItem string
 	RemoteControlMenuCursor     string
+	// LoginExpiredReply is the reply Claude Code prints in the conversation
+	// instead of an answer once its login is gone ("● Login expired · Please
+	// run /login", measured on 2.1.33x), unlike AuthExpired, which is the
+	// footer form.
+	LoginExpiredReply *regexp.Regexp
 	// RemoteControlBanner is the startup banner's cwd row while the session
 	// is connected ("/path · /rc").
 	RemoteControlBanner *regexp.Regexp
@@ -70,6 +75,7 @@ var ClaudeScreen = struct {
 	RemoteControlStopped:        regexp.MustCompile(`^\s*⎿\s*Remote Control disconnected\b`),
 	RemoteControlDisconnectItem: "Disconnect this session",
 	RemoteControlMenuCursor:     "❯",
+	LoginExpiredReply:           regexp.MustCompile(`^\s*●\s*Login expired\s*·\s*Please run /login\s*$`),
 	RemoteControlBanner:         regexp.MustCompile(`\s·\s/rc\s*$`),
 }
 

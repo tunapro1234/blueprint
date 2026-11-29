@@ -251,7 +251,7 @@ func TestReadAndChatsFollowRenamedGroupsByJid(t *testing.T) {
 	if err := os.WriteFile(store, []byte(rows), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, who := range []string{"New name", "old name"} {
+	for _, who := range []string{"New name", "old name", "1@g.us", " 1@G.US "} {
 		got, err := Read(store, who, 10)
 		if err != nil || len(got) != 2 || !strings.HasSuffix(got[0], "before") || !strings.HasSuffix(got[1], "after") {
 			t.Fatalf("Read(%q) = %q %v", who, got, err)
@@ -260,5 +260,23 @@ func TestReadAndChatsFollowRenamedGroupsByJid(t *testing.T) {
 	chats, err := Chats(store)
 	if err != nil || len(chats) != 2 || chats[0] != "09:05 Other" || chats[1] != "10:00 New name" {
 		t.Fatalf("Chats = %q %v", chats, err)
+	}
+}
+
+func TestReadByJidDoesNotMatchOtherChatsOrSenders(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "messages.jsonl")
+	rows := strings.Join([]string{
+		`{"ts":"2026-10-01T09:00:00Z","chatJid":"10@g.us","chatName":"Team","senderName":"Ada","text":"one"}`,
+		`{"ts":"2026-10-01T09:05:00Z","chatJid":"11@g.us","chatName":"Team","senderName":"Bo","text":"two"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(store, []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(store, "11@g.us", 10)
+	if err != nil || len(got) != 1 || !strings.HasSuffix(got[0], "two") {
+		t.Fatalf("Read by JID = %q %v", got, err)
+	}
+	if got, err := Read(store, "12@g.us", 10); err != nil || len(got) != 0 {
+		t.Fatalf("Read by unknown JID = %q %v", got, err)
 	}
 }

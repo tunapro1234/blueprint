@@ -4251,7 +4251,7 @@ func (a *app) whatsapp(args []string) error {
 			return nil
 		}
 		if len(args) < 2 || len(args) > 3 {
-			return fmt.Errorf("usage: bp wa read <group/person> [n]")
+			return fmt.Errorf("usage: bp wa read <group/person/chat JID> [n]")
 		}
 		count := 15
 		var err error

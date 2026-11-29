@@ -813,8 +813,10 @@ bp wa chats
 A maintainer module for the maintainer's own setup, not supported for general
 use yet. These commands need `bp enable wa` and a configured outbox
 (`waOutbox`). `--from` states the sender outside tmux (cron, scripts); inside a
-pane the session name is the sender. The bridge itself is not part of this
-repository.
+pane the session name is the sender. `bp wa read` takes a chat name, a sender
+name or the chat's JID (for example `<digits>@g.us`); a JID keeps working after
+the group is renamed or when two chats share a name. The bridge itself is not
+part of this repository.
 
 ## Workflows, monitoring and other commands
 

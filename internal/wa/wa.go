@@ -221,10 +221,12 @@ func Read(store, who string, count int) ([]string, error) {
 		return nil, err
 	}
 	// A chat is its JID: a group renamed later still shows its older rows
-	// when asked for by either name.
+	// when asked for by either name, and the JID itself names it whatever
+	// it is called (names change and can repeat; the JID does not).
+	who = strings.TrimSpace(who)
 	chats := map[string]bool{}
 	for _, row := range all {
-		if row.ChatJid != "" && strings.EqualFold(row.ChatName, who) {
+		if row.ChatJid != "" && (strings.EqualFold(row.ChatJid, who) || strings.EqualFold(row.ChatName, who)) {
 			chats[row.ChatJid] = true
 		}
 	}

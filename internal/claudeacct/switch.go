@@ -141,7 +141,9 @@ func (m *Manager) switchAmong(ctx context.Context, accounts *Accounts, live *liv
 	for _, n := range candidates {
 		result, err := m.activate(ctx, accounts, n, opts.Cooldown)
 		if err == nil {
-			result.From = from
+			if result.From == 0 {
+				result.From = from
+			}
 			return result, nil
 		}
 		lastErr = err
@@ -325,7 +327,12 @@ func (m *Manager) activate(ctx context.Context, accounts *Accounts, n int, coold
 		return result, &RefreshError{Kind: "no_refresh_token"}
 	}
 	if expiresWithin(creds.Tokens(), m.now(), refreshMargin) {
-		_, err := m.refreshStored(ctx, target, creds)
+		if early, err := m.readLive(); err == nil && early.ownsLineage(creds) {
+			// The target's stored login is the live one (its identity did not
+			// read); only Claude Code refreshes it. Step 3 refuses the switch.
+			return result, fmt.Errorf("slot %d is already the active Claude login", n)
+		}
+		_, err := m.refreshStored(ctx, target, creds, "switch")
 		if err != nil {
 			_ = m.Store.Save(accounts)
 			return result, fmt.Errorf("slot %d (%s): %w", n, target.Email, err)
@@ -351,6 +358,14 @@ func (m *Manager) activate(ctx context.Context, accounts *Accounts, n int, coold
 	}
 	now := m.now()
 	current := live.liveSlot(accounts)
+	if current == nil && live.unattributed() {
+		// The identity did not read: the slot whose stored login holds the
+		// live refresh token is the live one, so capture into it rather than
+		// leave its newest token only in a displaced copy.
+		if current = m.slotByRefreshToken(accounts, live); current != nil {
+			m.logf("switch: the live login has no readable account identity; matched it to %s by its refresh token", slotName(current))
+		}
+	}
 	switch {
 	case current != nil && current.Number == n:
 		return result, fmt.Errorf("slot %d is already the active Claude login", n)
@@ -363,6 +378,9 @@ func (m *Manager) activate(ctx context.Context, accounts *Accounts, n int, coold
 			result.KeptStored = true
 		case err != nil:
 			return result, fmt.Errorf("capture the live login into slot %d: %w", current.Number, err)
+		case !live.hasIdentity:
+			// Matched by refresh token: the stored account identity stays.
+			result.Captured = true
 		default:
 			if err := m.Store.WriteAccount(current.Number, live.account); err != nil {
 				return result, fmt.Errorf("capture the live account into slot %d: %w", current.Number, err)
@@ -423,7 +441,7 @@ func (m *Manager) activate(ctx context.Context, accounts *Accounts, n int, coold
 	state, _ := m.Store.LoadAutoState()
 	state.LastSwitchAt, state.LastFrom, state.LastTo, state.CooldownUntil = now.UTC(), from, n, now.Add(cooldown).UTC()
 	_ = m.Store.SaveAutoState(state)
-	result.To = *target
+	result.From, result.To = from, *target
 	return result, nil
 }
 

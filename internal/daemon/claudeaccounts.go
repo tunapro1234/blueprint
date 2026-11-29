@@ -100,6 +100,13 @@ func newClaudeAccountAuto(cfg config.Config, logger *log.Logger) *claudeAccountA
 		now:        time.Now,
 		keepErrors: map[int]quietError{},
 	}
+	if logger != nil {
+		// Token refreshes, copy-backs and attribution changes are logged as
+		// account lines, so a dead login can be traced to what spent it.
+		auto.manager.Log = func(format string, args ...any) {
+			logger.Printf(claudeAccountJob+": "+format, args...)
+		}
+	}
 	if accounts.KeepAlive {
 		auto.keepAlive = &claudeacct.KeepAliveOptions{Model: accounts.KeepAliveModel,
 			SkipBackups: !accounts.Backup.KeepAliveBackups, FlatStagger: accounts.Backup.Stagger == "flat",

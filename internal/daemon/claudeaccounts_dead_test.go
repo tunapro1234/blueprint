@@ -291,3 +291,17 @@ func TestClaudeAccountLoginPanesFindDeadCredentials(t *testing.T) {
 	}
 	f.assertNoToken()
 }
+
+// The manager's attribution lines (token refreshes, copy-backs) reach the
+// daemon log as account lines.
+func TestClaudeAccountManagerLogsThroughTheDaemonLogger(t *testing.T) {
+	var logs bytes.Buffer
+	auto := newClaudeAccountAuto(config.Config{StateDir: t.TempDir()}, log.New(&logs, "", 0))
+	if auto.manager.Log == nil {
+		t.Fatal("the account manager has no logger")
+	}
+	auto.manager.Log("token refresh (%s): slot %d rotated", "usage", 3)
+	if got := strings.TrimSpace(logs.String()); got != claudeAccountJob+": token refresh (usage): slot 3 rotated" {
+		t.Fatalf("log line %q", got)
+	}
+}

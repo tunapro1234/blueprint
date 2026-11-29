@@ -37,19 +37,45 @@ func TestDaemonPassSyncsRefreshedLiveLogin(t *testing.T) {
 	}
 }
 
-func TestLiveSyncNeverWritesAnOlderLogin(t *testing.T) {
+// For the active account the live login is the single source of truth: a
+// stored copy that expires later under another refresh token was refreshed
+// behind Claude Code's back, so the live login replaces it, with a warning.
+func TestLiveSyncReplacesALaterStoredCopyOfAnotherLineage(t *testing.T) {
 	f := newFixture(t, false)
+	lines := recordLog(f)
 	f.addAccounts(1)
 	older := f.account(1)
 	older.refresh = fakeToken("refresh", 99)
 	older.expiresAt = f.now.Add(time.Hour).UnixMilli()
 	f.writeLive(older)
+	for i := 0; i < 2; i++ {
+		if _, err := f.m.PollOnce(testCtx(t), time.Hour, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.slotTokens(1).RefreshToken; got != older.refresh {
+		t.Fatalf("the stored copy was kept over the live login")
+	}
+	assertLogOnce(t, *lines, "live login copy-back: WARNING slot 1 (user1@example.com) stored copy expired later")
+}
+
+// Under the same refresh token a later stored expiry is kept: nothing was
+// rotated, and the live file is only behind on its access token.
+func TestLiveSyncKeepsALaterStoredCopyOfTheSameLineage(t *testing.T) {
+	f := newFixture(t, false)
+	lines := recordLog(f)
+	f.addAccounts(1)
+	older := f.account(1)
+	older.access = fakeToken("access", 98)
+	older.expiresAt = f.now.Add(time.Hour).UnixMilli()
+	f.writeLive(older)
 	if _, err := f.m.PollOnce(testCtx(t), time.Hour, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.slotTokens(1).RefreshToken; got != f.account(1).refresh {
-		t.Fatalf("an older live login overwrote the newer stored copy")
+	if got := f.slotTokens(1).AccessToken; got != f.account(1).access {
+		t.Fatalf("an older access token of the same lineage overwrote the stored copy")
 	}
+	assertLogCount(t, *lines, "copy-back", 0)
 }
 
 func TestDryRunAutoDoesNotSync(t *testing.T) {

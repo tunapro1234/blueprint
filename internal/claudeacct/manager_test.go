@@ -176,9 +176,10 @@ func TestSwitchCreatesMissingGlobalConfig(t *testing.T) {
 	if err := os.Remove(f.paths.GlobalConfig); err != nil {
 		t.Fatal(err)
 	}
-	// Without G the live login has no identity: it is kept as a displaced copy.
+	// Without G the live login has no identity; its refresh token still
+	// names slot 2, so it is captured there rather than displaced.
 	res, err := f.m.Switch(testCtx(t), SwitchOptions{Selector: "1"})
-	if err != nil || res.Displaced == "" || res.Captured {
+	if err != nil || res.Displaced != "" || !res.Captured || res.From != 2 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	assertMode(t, f.paths.GlobalConfig, 0o600)

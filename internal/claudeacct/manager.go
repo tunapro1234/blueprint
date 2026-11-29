@@ -38,6 +38,14 @@ type Manager struct {
 	UsageTimeout time.Duration
 	// Pinger sends keepalive prompts (default ExecPinger).
 	Pinger Pinger
+	// Log receives one line per token refresh, live-login copy-back and
+	// attribution change (see logf). Nil drops them; the daemon sets it.
+	Log func(format string, args ...any)
+
+	// unattributed remembers whether the last live read had a refresh token
+	// but no account identity, so the change is logged once.
+	attrMu       sync.Mutex
+	unattributed bool
 
 	// writeLive replaces a live Claude Code file; tests inject failures.
 	writeLive func(path string, data []byte, mode os.FileMode) error
@@ -48,6 +56,30 @@ func (m *Manager) now() time.Time {
 		return m.Now()
 	}
 	return time.Now()
+}
+
+// logf writes one attribution line when a logger is set. Lines never carry
+// token material.
+func (m *Manager) logf(format string, args ...any) {
+	if m.Log != nil {
+		m.Log(format, args...)
+	}
+}
+
+// slotName names a slot in log lines the way the daemon's account lines do.
+func slotName(s *Slot) string {
+	if s == nil {
+		return "unknown slot"
+	}
+	return fmt.Sprintf("slot %d (%s)", s.Number, s.Email)
+}
+
+// expiryText is a token expiry for log lines.
+func expiryText(t Tokens) string {
+	if t.ExpiresAt <= 0 {
+		return "none"
+	}
+	return t.Expiry().Local().Format("2006-01-02 15:04:05")
 }
 
 func (m *Manager) lockOptions() lockOptions {
@@ -98,7 +130,28 @@ func (m *Manager) readLive() (*liveLogin, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readLogin(paths)
+	live, err := readLogin(paths)
+	if err != nil {
+		return nil, err
+	}
+	m.noteAttribution(live)
+	return live, nil
+}
+
+// noteAttribution logs when the live login starts or stops being
+// unattributable (see liveLogin.unattributed), once per change.
+func (m *Manager) noteAttribution(live *liveLogin) {
+	now := live.unattributed()
+	m.attrMu.Lock()
+	changed := now != m.unattributed
+	m.unattributed = now
+	m.attrMu.Unlock()
+	switch {
+	case changed && now:
+		m.logf("the live Claude login has a refresh token but no readable account identity; bp refreshes no stored login until it can be attributed")
+	case changed:
+		m.logf("the live Claude login's account identity is readable again")
+	}
 }
 
 // LoginEmail is the email of the login a Claude Code config home holds.
@@ -152,6 +205,26 @@ func (l *liveLogin) ownsLineage(creds *Credentials) bool {
 	}
 	rt := l.parsed.Tokens().RefreshToken
 	return rt != "" && creds.Tokens().RefreshToken == rt
+}
+
+// unattributed reports a live login that holds a refresh token while its
+// account identity cannot be read. Its slot is then unknown, so any stored
+// copy might be the live login's own lineage: bp refreshes no stored login
+// until the identity reads again (the account is polled a pass later).
+func (l *liveLogin) unattributed() bool {
+	return l != nil && l.parsed != nil && !l.hasIdentity && l.parsed.Tokens().RefreshToken != ""
+}
+
+// slotByRefreshToken is the slot whose stored login holds the live refresh
+// token, or nil: the live login's slot when its identity cannot be read.
+func (m *Manager) slotByRefreshToken(accounts *Accounts, live *liveLogin) *Slot {
+	for i := range accounts.Slots {
+		creds, err := m.Store.ReadCredentials(accounts.Slots[i].Number)
+		if err == nil && live.ownsLineage(creds) {
+			return &accounts.Slots[i]
+		}
+	}
+	return nil
 }
 
 // liveSlot is the stored slot matching the live identity, or nil.
@@ -526,7 +599,10 @@ func (m *Manager) refreshUsage(ctx context.Context, accounts *Accounts, live *li
 		}
 		tokens := creds.Tokens()
 		if expiresWithin(tokens, now, refreshMargin) {
-			rotated, err := m.refreshStored(ctx, slot, creds)
+			if live.unattributed() {
+				continue
+			}
+			rotated, err := m.refreshStored(ctx, slot, creds, "usage")
 			if err != nil {
 				slot.LastUsage = recordUsage(slot.LastUsage, now, nil, err)
 				continue
@@ -562,21 +638,26 @@ func (m *Manager) refreshUsage(ctx context.Context, accounts *Accounts, live *li
 }
 
 // refreshStored refreshes an inactive slot's login and persists the rotated
-// token at once. A dead login marks the slot dead (the caller saves).
-func (m *Manager) refreshStored(ctx context.Context, slot *Slot, creds *Credentials) (Tokens, error) {
-	rotated, err := m.client().Refresh(ctx, creds.Tokens())
+// token at once. A dead login marks the slot dead (the caller saves). caller
+// (usage, keepalive, switch) is logged with the outcome.
+func (m *Manager) refreshStored(ctx context.Context, slot *Slot, creds *Credentials, caller string) (Tokens, error) {
+	old := creds.Tokens()
+	rotated, err := m.client().Refresh(ctx, old)
 	if err != nil {
 		var refreshErr *RefreshError
 		if errors.As(err, &refreshErr) && refreshErr.Dead() {
 			slot.Dead, slot.DeadReason = true, refreshErr.Kind
 		}
+		m.logf("token refresh (%s): %s failed: %v", caller, slotName(slot), err)
 		return Tokens{}, err
 	}
 	creds.SetTokens(rotated)
 	if err := m.Store.WriteCredentials(slot.Number, creds); err != nil {
+		m.logf("token refresh (%s): %s rotated but the new login could not be stored: %v", caller, slotName(slot), err)
 		// The old refresh token is already spent; say so loudly.
 		return Tokens{}, fmt.Errorf("slot %d: refreshed login could not be stored (%v); log in again and re-add it", slot.Number, err)
 	}
+	m.logf("token refresh (%s): %s rotated; expiry %s -> %s", caller, slotName(slot), expiryText(old), expiryText(rotated))
 	return rotated, nil
 }
 
@@ -604,18 +685,31 @@ func (m *Manager) syncLive(accounts *Accounts, live *liveLogin) error {
 	if tokens.RefreshToken == "" {
 		return nil
 	}
+	var rotated func()
 	if stored, err := m.Store.ReadCredentials(current.Number); err == nil {
 		have := stored.Tokens()
-		if have.RefreshToken == tokens.RefreshToken && have.ExpiresAt == tokens.ExpiresAt {
+		sameLineage := have.RefreshToken == tokens.RefreshToken
+		switch {
+		case sameLineage && have.ExpiresAt >= tokens.ExpiresAt:
 			return nil
-		}
-		if have.ExpiresAt > tokens.ExpiresAt {
-			// The stored copy is newer; never overwrite it with an older login.
-			return nil
+		case !sameLineage && have.ExpiresAt > tokens.ExpiresAt:
+			// For the active account the live login is the single source of
+			// truth: a later stored expiry under another refresh token means
+			// something refreshed the stored copy behind Claude Code's back.
+			rotated = func() {
+				m.logf("live login copy-back: WARNING %s stored copy expired later (%s) than the live login (%s) under another refresh token; the live login replaced it", slotName(current), expiryText(have), expiryText(tokens))
+			}
+		case !sameLineage:
+			rotated = func() {
+				m.logf("live login copy-back: %s replaced a stored copy with another refresh token (Claude Code rotated it); expiry %s -> %s", slotName(current), expiryText(have), expiryText(tokens))
+			}
 		}
 	}
 	if err := m.Store.WriteCredentials(current.Number, live.parsed); err != nil {
 		return fmt.Errorf("sync the live login into slot %d: %w", current.Number, err)
+	}
+	if rotated != nil {
+		rotated()
 	}
 	if live.hasIdentity && len(live.account) > 0 {
 		if err := m.Store.WriteAccount(current.Number, live.account); err != nil {

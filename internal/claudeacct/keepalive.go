@@ -1085,8 +1085,11 @@ func (m *Manager) keepAliveToken(ctx context.Context, accounts *Accounts, s, cur
 		if live.ownsLineage(creds) {
 			return "", "the stored login is the live one; only Claude Code refreshes it"
 		}
+		if live.unattributed() {
+			return "", "the live login has no readable account identity; refresh waits a pass"
+		}
 		slot := accounts.Slot(s.Number)
-		rotated, err := m.refreshStored(ctx, slot, creds)
+		rotated, err := m.refreshStored(ctx, slot, creds, "keepalive")
 		*changed = true
 		if err != nil {
 			slot.LastUsage = recordUsage(slot.LastUsage, now, nil, err)

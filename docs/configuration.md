@@ -328,6 +328,16 @@ setting.
   switch time); the switch then says the stored login was kept. bp also never
   refreshes a stored copy that holds the live login's refresh token: that
   token belongs to Claude Code.
+- **The live login is the source of truth.** For the active account the live
+  login is the single source of truth: bp never refreshes it, and copies it
+  back into the slot on every pass and before every switch, even over a stored
+  copy that expires later. While the live login has a refresh token but its
+  account identity cannot be read, bp refreshes no stored login at all and
+  matches the live login to its slot by refresh token at switch time. Every
+  token refresh bp makes (and its caller: usage, keepalive or switch), every
+  copy-back that brings in another refresh token, and every change in
+  attribution is logged as a daemon account line, so a dead login can be
+  traced to what spent its refresh token.
 
 `bp account status`, `bp account list` and `bp doctor` (check
 `claude_account`) show a dead active account on one line starting with

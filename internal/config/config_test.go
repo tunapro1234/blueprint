@@ -287,3 +287,85 @@ func TestAnnounceRateConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryBatchConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BP_HOME", home)
+	write := func(name, text string) (Config, error) {
+		for _, other := range []string{"config.yaml", "config.json"} {
+			_ = os.Remove(filepath.Join(home, other))
+		}
+		if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load()
+	}
+	// An existing config without the section keeps single delivery.
+	if cfg, err := write("config.yaml", "updateCheck: false\n"); err != nil || cfg.Delivery.Batch ||
+		cfg.Delivery.BatchMaxMessages != DefaultBatchMaxMessages || cfg.Delivery.BatchMaxBytes != DefaultBatchMaxBytes {
+		t.Fatalf("absent delivery = %+v, %v", cfg.Delivery, err)
+	}
+	if cfg, err := write("config.yaml", "delivery:\n  batch: true\n"); err != nil || !cfg.Delivery.Batch || cfg.Delivery.BatchMaxMessages != DefaultBatchMaxMessages {
+		t.Fatalf("batch only = %+v, %v", cfg.Delivery, err)
+	}
+	if cfg, err := write("config.json", `{"delivery":{"batch":true,"batchMaxMessages":3,"batchMaxBytes":4000}}`); err != nil ||
+		!cfg.Delivery.Batch || cfg.Delivery.BatchMaxMessages != 3 || cfg.Delivery.BatchMaxBytes != 4000 {
+		t.Fatalf("json = %+v, %v", cfg.Delivery, err)
+	}
+	if cfg, err := write("config.yaml", "delivery:\n  batch: true\n  batchTargets: [agent-one, agent-two]\n"); err != nil ||
+		!reflect.DeepEqual(cfg.Delivery.BatchTargets, []string{"agent-one", "agent-two"}) {
+		t.Fatalf("batchTargets = %+v, %v", cfg.Delivery, err)
+	}
+	if cfg, err := write("config.json", `{"delivery":{"batch":true,"batchTargets":[]}}`); err != nil || len(cfg.Delivery.BatchTargets) != 0 {
+		t.Fatalf("empty batchTargets = %+v, %v", cfg.Delivery, err)
+	}
+	for _, bad := range []struct{ name, text string }{
+		{"config.yaml", "delivery:\n  batchMaxMessages: -1\n"},
+		{"config.json", `{"delivery":{"batchMaxBytes":-5}}`},
+		{"config.yaml", "delivery:\n  batchTargets: [\"\"]\n"},
+		{"config.json", `{"delivery":{"batchTargets":[" padded"]}}`},
+	} {
+		name, bad := bad.name, bad.text
+		if _, err := write(name, bad); err == nil || !strings.Contains(err.Error(), "delivery") {
+			t.Errorf("%s %q: err=%v, want a delivery error", name, bad, err)
+		}
+	}
+	// The shipped example leaves it off.
+	if cfg, err := write("config.yaml", string(ExampleYAML)); err != nil || cfg.Delivery.Batch {
+		t.Fatalf("example config = %+v, %v", cfg.Delivery, err)
+	}
+}
+
+// A fresh install must stay readable by an older bp, which refuses unknown
+// YAML keys: the example ships the delivery block commented out, and that
+// block, uncommented, is the documented defaults.
+func TestExampleShipsDeliveryCommentedOut(t *testing.T) {
+	var block []string
+	in := false
+	for _, line := range strings.Split(string(ExampleYAML), "\n") {
+		if strings.HasPrefix(line, "delivery:") {
+			t.Fatal("example.yaml has an active delivery key")
+		}
+		switch {
+		case line == "# delivery:":
+			in = true
+		case in && !strings.HasPrefix(line, "#"):
+			in = false
+		}
+		if in {
+			block = append(block, strings.TrimPrefix(strings.TrimPrefix(line, "#"), " "))
+		}
+	}
+	if len(block) == 0 {
+		t.Fatal("example.yaml lost the commented delivery block")
+	}
+	home := t.TempDir()
+	t.Setenv("BP_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(strings.Join(block, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadHome(home)
+	if err != nil || cfg.Delivery.Batch || cfg.Delivery.BatchMaxMessages != DefaultBatchMaxMessages || cfg.Delivery.BatchMaxBytes != DefaultBatchMaxBytes || len(cfg.Delivery.BatchTargets) != 0 {
+		t.Fatalf("uncommented block = %+v, %v\n%s", cfg.Delivery, err, strings.Join(block, "\n"))
+	}
+}

@@ -29,15 +29,23 @@ type LogEntry struct {
 	Peer     string  `json:"peer,omitempty"`
 	PeerID   string  `json:"peerId,omitempty"`
 	Remote   bool    `json:"remote,omitempty"`
+	// Batch names the combined paste this message went in with, if any.
+	Batch string `json:"batch,omitempty"`
+	// Fmt is recordFormat: this line was written by a bp that knows combined
+	// pastes. An older bp writes lines without it (see noteOlderWriters).
+	Fmt int `json:"fmt,omitempty"`
 }
 
 // MessageLogPath is the active log under a queue root.
 func MessageLogPath(root string) string { return filepath.Join(root, "messages.jsonl") }
 
 func entryOf(m Message) LogEntry {
-	e := LogEntry{ID: m.ID, To: m.To, From: m.From, Msg: m.Msg, TS: m.TS, Finished: m.Finished, Status: m.Status}
+	e := LogEntry{ID: m.ID, To: m.To, From: m.From, Msg: m.Msg, TS: m.TS, Finished: m.Finished, Status: m.Status, Fmt: recordFormat}
 	if m.Origin != nil {
 		e.Peer, e.PeerID, e.Remote = m.Origin.PeerAlias, m.Origin.PeerID, true
+	}
+	if m.Batch != nil {
+		e.Batch = m.Batch.ID
 	}
 	return e
 }

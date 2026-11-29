@@ -3,8 +3,10 @@ package tmux
 import (
 	"blueprint/internal/harness"
 	"blueprint/internal/messagetext"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 )
 
@@ -443,6 +445,14 @@ func classifyPaste(pane string, texts []string) (pasteVerdict, string) {
 			return pasteExact, text
 		}
 	}
+	// A combined paste (msgq batches) that is not exactly one of texts is
+	// never ours to complete or clear here. It holds other messages too, so
+	// Enter on a lenient match would submit them and Ctrl-u would erase them;
+	// only the queue's batch recovery, which matches the whole text exactly,
+	// may act on it.
+	if batchGuard.Load() && combinedPasteVisible(got) {
+		return pasteForeign, ""
+	}
 	// Our message with its trailing @token completed by Claude Code's mention
 	// picker is ours and was never sent. It must be cleared, never submitted:
 	// Enter would deliver a mention the sender did not write. It is checked
@@ -480,6 +490,61 @@ func classifyPaste(pane string, texts []string) (pasteVerdict, string) {
 	}
 	return pasteForeign, ""
 }
+
+// combinedPasteMark matches, in whitespace-stripped composer text, the
+// header or a member separator of a combined paste (msgq.combineWires). The
+// batch id is "b" + the head's message id without its leading "q" (digits,
+// an optional collision suffix such as "-1", or the hex of an idempotent id)
+// + "." + member count + "." + six hex digits; msgq tests feed every id shape
+// msgq mints through CombinedPasteMarked so the two cannot drift apart.
+const combinedPasteID = `b[0-9a-z]+(?:-[0-9]+)*\.[0-9]+\.[0-9a-f]{6}`
+
+var combinedPasteMark = regexp.MustCompile(`\[batch` + combinedPasteID + `:[0-9]+messagesdeliveredtogether\]|\[message[0-9]+of[0-9]+,batch` + combinedPasteID + `\]`)
+
+// CombinedPasteMarked reports whether text holds a combined paste's header or
+// separator as the composer guard sees it (whitespace ignored).
+func CombinedPasteMarked(text string) bool {
+	return combinedPasteVisible(stripSpace(text))
+}
+
+// combinedPasteVisible reports a combined paste's header or separator in
+// whitespace-stripped composer text.
+func combinedPasteVisible(stripped string) bool {
+	return combinedPasteMark.MatchString(stripped)
+}
+
+// batchGuard switches the combined-paste rule in classifyPaste. It is off only
+// in tests that replay an older bp, which had no such rule.
+var batchGuard atomic.Bool
+
+func init() { batchGuard.Store(true) }
+
+// WithoutBatchGuard makes the classifier behave as bp releases before
+// combined delivery did, until the returned function is called. Tests only:
+// it lets a test replay what an older binary does to a combined paste.
+func WithoutBatchGuard() (restore func()) {
+	batchGuard.Store(false)
+	return func() { batchGuard.Store(true) }
+}
+
+// PasteVerdict is the pre-send classifier's answer for a pane, the same one
+// the send path (resolveStuckPaste) acts on: "exact" (Enter submits text),
+// "damaged" (the composer is cleared and the message pasted alone) or
+// "foreign" (nothing is touched), with the text it matched.
+func PasteVerdict(pane string, texts []string) (string, string) {
+	verdict, text := classifyPaste(pane, texts)
+	switch verdict {
+	case pasteExact:
+		return "exact", text
+	case pasteDamaged:
+		return "damaged", text
+	}
+	return "foreign", ""
+}
+
+// ComposerFilled reports what the send path asks before classifying: whether
+// the composer holds anything at all, a chip included.
+func ComposerFilled(pane string) bool { return composerFilled(pane) }
 
 // mentionCompleted reports whether a readable composer holds want with only its
 // trailing @-mention extended by Claude Code's mention picker: the whole of want
@@ -704,6 +769,20 @@ func ExactPaste(pane string, texts []string) bool {
 	}
 	verdict, _ := classifyPaste(pane, texts)
 	return verdict == pasteExact
+}
+
+// ExactText reports whether a complete, unscrolled composer holds text and
+// nothing else, character for character (whitespace aside). Unlike ExactPaste
+// it has no leniency at all: no wide-character render allowance, no related
+// or mention-completed copies. It is the test for texts that share long
+// prefixes with other texts bp may have pasted, where a near match proves
+// nothing about which one is on screen.
+func ExactText(pane, text string) bool {
+	if pasteChip(pane) {
+		return false
+	}
+	got, ok := composerJudgeText(pane)
+	return ok && got != "" && got == stripSpace(text)
 }
 
 // ComposerEmpty reports true only when the pane has a readable composer box

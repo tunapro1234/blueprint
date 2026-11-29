@@ -80,6 +80,132 @@ why (`bp q`, `bp qstat`):
   line waits for its head, and at most one message per target is pasted per
   dispatch pass (every 30 seconds); look at the head's reason.
 
+The daemon logs one line when a dispatch pass takes longer than a minute
+(`msgq: slow delivery pass: ...`, naming the slowest lines), at most once per
+ten minutes.
+
+## Combined delivery
+
+Off by default (`delivery.batch`, see [configuration](configuration.md);
+`delivery.batchTargets` limits it to named agents). When it is on and a Claude
+agent frees up, the plain local messages waiting next in
+its line go in as ONE prompt instead of one message per dispatch pass:
+
+```
+[batch b123.3.4f0c2a: 3 messages delivered together]
+
+[message 1 of 3, batch b123.3.4f0c2a]
+[sender-a] first message, verbatim
+
+[message 2 of 3, batch b123.3.4f0c2a]
+[sender-b] second message, verbatim
+...
+```
+
+Each part is the message exactly as it would have been pasted alone, sender
+prefix included. The batch id (head id, member count, a short hash of the
+member ids and paste time) is in the header and in every separator, so no two
+combined texts share a prefix, and a separator plus a member's text names that
+member inside that one paste. Only messages directly behind the head of the
+line, in line order, join; the first one that may not join ends the prompt and
+goes on a later pass as before. Messages that always go alone: forced
+(`--force-busy`) and scheduled (announcement) records, records from outside
+this machine (any record with an origin, whether or not framing is wired;
+their untrusted-input frame stays a paste of its own), records bp already
+pasted or tried (unverified, torn, retried, backing off), slash and `!`
+commands, and texts too short for the transcript witness. Only Claude Code
+targets are eligible, only with an empty composer, and only while no other
+paste to that target is unresolved: its transcript stores the whole prompt as
+one user record, in which the witness finds each member (verified on Claude
+Code 2.1.332 with a three-message, multi-line prompt, both submitted directly
+and recovered from a `[Pasted text #N +K lines]` chip). The Codex witness
+compares whole messages, and Hermes and OpenCode have no transcript witness,
+so they keep single delivery.
+
+Every message keeps its own record, id and status. Before the paste each one
+is written with the no-repaste intent and a `batch` field (batch id, member
+ids in paste order, SHA-256 of the combined text, paste time); `bp q`/`bp
+qstat` and `messages.jsonl` name the batch. After the paste all members share
+one outcome:
+
+- verified: all are delivered;
+- unverified: all wait for the transcript witness, never to be pasted again,
+  from one window that starts at the paste; each sender is told that the
+  outcome is shared (a sentence of its own in the notice);
+- refused before any keystroke, or proven not delivered (`ErrNotReady`, a
+  usage limit): the members get their records back unchanged and the head
+  takes the single-message path;
+- any other error: all keep the intent, like a single message.
+
+Recovery of an unverified combined paste is stricter than for one message:
+
+- It holds the target's line until every member has settled (at most the
+  15-minute witness window), so no later paste can be mistaken for it. A
+  forced message passes it under the same condition as it passes an
+  unresolved single message, and only when the composer was just seen
+  complete and empty: never in the first seconds after the paste, after a key
+  was pressed on it, or while anything is in the box. The forced text can
+  never match the combined one (exact match only), and a chip is acted on
+  only while no other paste to the target is unresolved, so the two pastes
+  cannot be confused.
+- It acts only on the exact combined text in a complete composer view (no
+  wide-character leniency, no related or torn copies), or on a chip whose line
+  count matches while no other paste to the target is unresolved. A torn copy
+  is never cleared or resent; it waits for the witness and closes
+  `unconfirmed`.
+- Once the transcript has any member, no key touches that paste again. The
+  member found closes `delivered (found in transcript)`; the others wait for
+  their own witness and otherwise close `unconfirmed` (nothing is assumed
+  delivered by association).
+- A member canceled after the paste stops all keys on it (the box would still
+  carry its text).
+- A restart or a CLI pass rebuilds the combined text from the member records.
+  If a member no longer carries the batch (an older bp rewrote it), is
+  missing, or the rebuild does not hash to what was pasted, no key is pressed
+  on that paste, ever. After one minute, if the composer is seen complete,
+  empty and without a chip, the members are released to ordinary pending
+  records (`released from combined paste ...`) and sent again alone unless the
+  witness finds them first. While anything is in the box they stay held; an
+  exact copy of the rebuilt text closes them `not delivered (hanging in
+  composer)` at once, anything else closes them `unconfirmed` when the window
+  ends, and the senders are told to remove the leftover with `bp qclear <id>`
+  or submit it. If the target's screen cannot be read, they are held the
+  same way, without keys or release, and close `unconfirmed` when the window
+  ends, with a notice that says bp could not read the screen. A missed
+  witness can mean a duplicate; it never means a silent loss.
+- The single-message paths never act on a combined paste: a composer that
+  shows a batch header or separator and is not exactly the text being checked
+  counts as someone else's text (no Enter, no Ctrl-u), even for records that
+  lost their `batch` field.
+
+Known limits of that guard:
+
+- A message that itself quotes a well-formed batch header or separator loses
+  the lenient (wide-character) recovery and may close `not delivered
+  (verification failed)`, even with batching off.
+- A combined paste shown as scrolled plain text (not a chip) can scroll its
+  markers out of view, and then the guard does not see them.
+
+The witness finds a member only inside its own paste: its separator (which
+names the batch id) followed by its text, from the paste time. The same text
+sent in another prompt never closes it. One dispatch pass reads the target's
+transcript once per combined paste for all members (plus one fresh read after
+a key, to confirm it), instead of two reads per member.
+
+`bp qclear` on any member clears the whole combined paste, with every check
+applied to every member and the same strict composer match, and closes the
+members that were not canceled. This includes a member an older bp rewrote
+without its `batch` field: qclear finds the batch through the other members'
+records. It refuses when the combined text cannot be rebuilt (a member record
+was edited or is gone); clear that box by hand.
+
+On disk only the head of a combined paste stores `noRepaste`; the other
+members store `batch` and bp reads them as never to be pasted again. A bp
+without combined delivery ignores the `batch` field, so it sees one unverified
+message and messages still to deliver, never members stranded behind a text it
+cannot recognise. See [configuration](configuration.md#combined-delivery) for
+running mixed versions.
+
 ## Sender evidence
 
 Normal messages cannot leave with a bare unknown sender. `bp whoami` reports the

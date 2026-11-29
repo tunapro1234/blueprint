@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"blueprint/internal/messagetext"
@@ -138,15 +139,37 @@ func (q *Queue) ClearLeftover(ctx context.Context, target Target, id string, opt
 	}
 	check("record", true, fmt.Sprintf("%s, to %s, from %s", where, message.To, message.From))
 
-	if opts.Authorize == nil {
-		check("authority", false, "no authority check is available")
-	} else if err := opts.Authorize(message); err != nil {
-		check("authority", false, err.Error())
-	} else {
-		check("authority", true, "caller may clear this record")
+	// A message that went in as part of a combined paste can only be cleared
+	// together with the rest of that paste: the composer holds all of it, and
+	// every member must pass the same checks and is closed the same way.
+	members := []leftoverMember{{Message: message, path: path, pending: pending}}
+	info := message.Batch
+	if info == nil {
+		// A record that lost its batch field (rewritten by an older bp) is
+		// still named by the members that kept it.
+		info = q.leftoverNamingBatch(message)
+	}
+	if info != nil {
+		all, err := q.leftoverBatch(*info)
+		if err != nil {
+			check("combined paste", false, err.Error())
+			return refuse()
+		}
+		members = all
+		named := message
+		named.Batch = info
+		check("combined paste", true, batchNote(named)+"; all of it is cleared together")
 	}
 
-	pasted, pastedDetail := q.leftoverPasted(message, pending)
+	if opts.Authorize == nil {
+		check("authority", false, "no authority check is available")
+	} else if denied := leftoverDenied(members, opts.Authorize); denied != nil {
+		check("authority", false, denied.Error())
+	} else {
+		check("authority", true, "caller may clear "+pick(len(members) > 1, "every record of this paste", "this record"))
+	}
+
+	pasted, pastedDetail := q.leftoverPastedAll(members, info)
 	check("pasted by bp", pasted, pastedDetail)
 
 	rec := record{path: path, Message: message}
@@ -156,15 +179,19 @@ func (q *Queue) ClearLeftover(ctx context.Context, target Target, id string, opt
 		check("same session", true, "binding "+message.AttemptBinding)
 	}
 
-	wire, renderErr := q.leftoverWire(message)
+	wire, wires, renderErr := q.leftoverText(members, info)
 	if renderErr != nil {
 		check("message text", false, renderErr.Error())
 		return refuse()
 	}
+	witnessable := q.Witness != nil
+	for _, memberWire := range wires {
+		witnessable = witnessable && (q.CanWitness == nil || q.CanWitness(memberWire))
+	}
 	switch {
-	case q.Witness == nil || (q.CanWitness != nil && !q.CanWitness(wire)):
+	case !witnessable:
 		check("transcript witness", false, "no transcript witness can look for this message; bp cannot show it was not delivered")
-	case q.Witness(message.To, wire, time.Unix(0, int64(message.TS*1e9))):
+	case q.leftoverWitnessed(members, wires, info):
 		check("transcript witness", true, "the message is in the transcript")
 		result.Outcome, result.Detail = LeftoverDelivered, "already delivered, nothing to clear"
 		return result, nil
@@ -208,9 +235,19 @@ func (q *Queue) ClearLeftover(ctx context.Context, target Target, id string, opt
 		check("no dialog", !dialog, pick(dialog, "a dialog is open", "no dialog"))
 		check("idle", !busy, pick(busy, "the pane is busy", "the pane is idle"))
 		check("composer complete", complete, pick(complete, "the whole composer box is visible", "the composer box is unreadable or scrolled"))
+		// A combined paste is matched strictly: its whole text character for
+		// character, or a chip only while no other paste to this target is
+		// unresolved (a chip shows nothing but a line count).
+		combined := info != nil
+		exact := bptmux.ExactPaste(pane, []string{wire})
+		if combined {
+			exact = bptmux.ExactText(pane, wire)
+		}
 		switch {
-		case bptmux.ExactPaste(pane, []string{wire}):
+		case exact:
 			check("composer holds this message", true, "verbatim, nothing else")
+		case bptmux.ClaudeChipFor(pane, wire) && combined && q.leftoverOtherUnresolved(message.To, members):
+			check("composer holds this message", false, "a paste chip with this line count, but another paste to this target is unresolved, so the chip cannot be told apart")
 		case bptmux.ClaudeChipFor(pane, wire):
 			result.Chip = true
 			check("composer holds this message", true, "one paste chip with this message's line count, nothing else")
@@ -255,22 +292,233 @@ func (q *Queue) ClearLeftover(ctx context.Context, target Target, id string, opt
 		return result, nil
 	}
 
-	previous := "pending"
-	if !pending {
-		previous = message.Status
+	var errs error
+	for _, member := range members {
+		if member.withdrawn() {
+			// Canceled after the paste: its record already says it was not
+			// delivered, and erasing the paste changes nothing about that.
+			continue
+		}
+		previous := "pending"
+		if !member.pending {
+			previous = member.Status
+		}
+		closed := member.Message
+		closed.Reason = fmt.Sprintf("bp's unsent paste was erased from the composer by %s (record was %s)", leftoverActor(opts.Actor), previous)
+		if member.pending {
+			err = q.finish(member.path, closed, StatusLeftoverCleared)
+		} else {
+			err = q.rewriteDone(member.path, closed, StatusLeftoverCleared)
+		}
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("%s: %w", member.ID, err))
+		}
 	}
-	message.Reason = fmt.Sprintf("bp's unsent paste was erased from the composer by %s (record was %s)", leftoverActor(opts.Actor), previous)
-	if pending {
-		err = q.finish(path, message, StatusLeftoverCleared)
-	} else {
-		err = q.rewriteDone(path, message, StatusLeftoverCleared)
+	if errs != nil {
+		result.Outcome, result.Detail = LeftoverCleared, "composer cleared, but the record could not be updated: "+errs.Error()
+		return result, errs
 	}
-	if err != nil {
-		result.Outcome, result.Detail = LeftoverCleared, "composer cleared, but the record could not be updated: "+err.Error()
-		return result, err
+	if len(members) > 1 {
+		result.Outcome, result.Detail = LeftoverCleared, fmt.Sprintf("composer cleared; the %d records of combined paste %s closed as %s", len(members), info.ID, StatusLeftoverCleared)
+		return result, nil
 	}
 	result.Outcome, result.Detail = LeftoverCleared, "composer cleared; record closed as "+StatusLeftoverCleared
 	return result, nil
+}
+
+// leftoverMember is one record ClearLeftover acts on: the record itself, or
+// one member of its combined paste.
+type leftoverMember struct {
+	Message
+	path    string
+	pending bool
+	// lost: the record no longer carries the batch that names it (an older
+	// bp rewrote it).
+	lost bool
+}
+
+// withdrawn reports a member an operator canceled after it was pasted. Every
+// member of a combined paste was named at paste time, so a canceled one was
+// canceled afterwards.
+func (m leftoverMember) withdrawn() bool {
+	return !m.pending && m.Status == "canceled (by operator)"
+}
+
+// leftoverNamingBatch finds a combined paste that names m, for a member that
+// lost its batch field: among the pending records to m's target, then among
+// the records closed since m was queued (the other members may have closed
+// already). Only closed files modified since then are read.
+func (q *Queue) leftoverNamingBatch(m Message) *BatchInfo {
+	names := func(other Message) *BatchInfo {
+		if other.To != m.To || other.Batch == nil || other.ID == m.ID {
+			return nil
+		}
+		for _, id := range other.Batch.Members {
+			if id == m.ID {
+				info := *other.Batch
+				return &info
+			}
+		}
+		return nil
+	}
+	if records, _, err := q.pendingRecords(); err == nil {
+		for _, rec := range records {
+			if info := names(rec.Message); info != nil {
+				return info
+			}
+		}
+	}
+	entries, err := os.ReadDir(q.done())
+	if err != nil {
+		return nil
+	}
+	queued := time.Unix(0, int64(m.TS*1e9))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if info, err := entry.Info(); err != nil || info.ModTime().Before(queued) {
+			continue
+		}
+		closed, err := read(filepath.Join(q.done(), entry.Name()))
+		if err != nil {
+			continue
+		}
+		if info := names(closed); info != nil {
+			return info
+		}
+	}
+	return nil
+}
+
+// leftoverBatch loads every record a combined paste names, in paste order. A
+// record may have lost the batch field (an older bp rewrote it); one that
+// carries a different batch does not belong to this paste.
+func (q *Queue) leftoverBatch(info BatchInfo) ([]leftoverMember, error) {
+	if len(info.Members) < 2 {
+		return nil, fmt.Errorf("batch %s names fewer than two messages", info.ID)
+	}
+	members := make([]leftoverMember, 0, len(info.Members))
+	for _, id := range info.Members {
+		message, path, pending, err := q.leftoverRecord(id)
+		if err != nil {
+			return nil, fmt.Errorf("member %s of batch %s: %v", id, info.ID, err)
+		}
+		lost := message.Batch == nil
+		if !lost && (message.Batch.ID != info.ID || message.Batch.Hash != info.Hash) {
+			return nil, fmt.Errorf("member %s no longer belongs to batch %s", id, info.ID)
+		}
+		members = append(members, leftoverMember{Message: message, path: path, pending: pending, lost: lost})
+	}
+	return members, nil
+}
+
+func leftoverDenied(members []leftoverMember, authorize func(Message) error) error {
+	for _, member := range members {
+		if err := authorize(member.Message); err != nil {
+			if len(members) > 1 {
+				return fmt.Errorf("%s: %w", member.ID, err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// leftoverPastedAll is leftoverPasted for every member. A member canceled
+// after the paste passes: its text is still part of what sits in the box.
+func (q *Queue) leftoverPastedAll(members []leftoverMember, info *BatchInfo) (bool, string) {
+	if info == nil {
+		return q.leftoverPasted(members[0].Message, members[0].pending)
+	}
+	withdrawn := 0
+	for _, member := range members {
+		if member.withdrawn() {
+			withdrawn++
+			continue
+		}
+		message := member.Message
+		if member.lost {
+			// An older bp rewrote it and dropped the batch. If that bp did
+			// more than note a reason (tried or pasted it on its own: an
+			// attempt, a torn clear, or a follower now marked never to be
+			// pasted again), it is no longer only part of this paste.
+			if message.TornClears > 0 || message.Attempts > 0 || (message.NoRepaste && message.ID != info.Members[0]) {
+				return false, member.ID + ": an older bp handled it on its own after the combined paste"
+			}
+			message.NoRepaste = true
+		}
+		if ok, detail := q.leftoverPasted(message, member.pending); !ok {
+			return false, member.ID + ": " + detail
+		}
+	}
+	detail := fmt.Sprintf("all %d messages pasted together, unverified, never to be pasted again", len(members))
+	if withdrawn > 0 {
+		detail += fmt.Sprintf(" (%d of them canceled since)", withdrawn)
+	}
+	return true, detail
+}
+
+// leftoverText is what bp pasted: the one wire of a single record, or the
+// combined text of a batch, which must hash to what was pasted.
+func (q *Queue) leftoverText(members []leftoverMember, info *BatchInfo) (string, []string, error) {
+	wires := make([]string, len(members))
+	for i, member := range members {
+		wire, err := q.leftoverWire(member.Message)
+		if err != nil {
+			return "", nil, err
+		}
+		wires[i] = wire
+	}
+	if info == nil {
+		return wires[0], wires, nil
+	}
+	text := combineWires(info.ID, wires)
+	if batchHash(text) != info.Hash {
+		return "", nil, fmt.Errorf("the combined paste %s can no longer be rebuilt exactly", info.ID)
+	}
+	return text, wires, nil
+}
+
+// leftoverWitnessed reports whether the transcript has the message: a single
+// record by its own text, a combined paste by any member's probe (its place in
+// this paste; one member found means the prompt was submitted and there is
+// nothing left to clear), asked in one call.
+func (q *Queue) leftoverWitnessed(members []leftoverMember, wires []string, info *BatchInfo) bool {
+	if info == nil {
+		return q.Witness(members[0].To, wires[0], time.Unix(0, int64(members[0].TS*1e9)))
+	}
+	probes := make([]string, 0, len(members))
+	for i, member := range members {
+		if probe, ok := memberProbe(*info, member.ID, wires[i]); ok {
+			probes = append(probes, probe)
+		}
+	}
+	for _, found := range q.witnessAll(members[0].To, probes, time.Unix(0, int64(info.At*1e9))) {
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// leftoverOtherUnresolved reports a pending record to this target, outside
+// members, that bp pasted and has not settled.
+func (q *Queue) leftoverOtherUnresolved(to string, members []leftoverMember) bool {
+	in := map[string]bool{}
+	for _, member := range members {
+		in[member.ID] = true
+	}
+	records, _, err := q.pendingRecords()
+	if err != nil {
+		return true
+	}
+	for _, rec := range records {
+		if rec.To == to && !in[rec.ID] && rec.NoRepaste {
+			return true
+		}
+	}
+	return false
 }
 
 func pick(cond bool, yes, no string) string {
@@ -365,6 +613,7 @@ func (q *Queue) rewriteDone(path string, message Message, status string) error {
 	message.Status = status
 	message.clearDeliveredWait()
 	message.Finished = float64(q.Now().UnixNano()) / 1e9
+	message = onDisk(message)
 	tmp, err := os.CreateTemp(q.done(), ".done-*.json")
 	if err != nil {
 		return err

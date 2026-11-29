@@ -32,6 +32,18 @@ lifecycle:
 announce:
   ratePerMinute: 6
 
+# When an agent frees up, its waiting plain local messages can go in as ONE
+# prompt instead of one per turn (Claude agents only; each message keeps its
+# sender prefix and its own record). Off by default. Uncomment only after every
+# bp binary on this host is replaced (a bp without it refuses the key), and
+# comment it out again before a downgrade.
+# delivery:
+#   batch: false
+#   batchMaxMessages: 10
+#   batchMaxBytes: 12000
+#   # Only these agents (exact names); empty or absent means every agent.
+#   batchTargets: []
+
 # Bottom bar: list order is display order. [] hides every widget.
 # ctx: context, temp: cache estimate/measurement age, queue: waiting messages,
 # model: model/effort, quota: quota used, talk: latest-message age, clock: time.

@@ -2823,11 +2823,15 @@ func (a *app) prepareDispatch() {
 		if len(a.config.Agentbooks) > 0 {
 			projects := bptmux.ClaudeProjectsRoot()
 			a.queue.Witness = book.DeliveryWitness(a.config.Agentbooks, projects)
+			a.queue.WitnessAll = book.DeliveryWitnessAll(a.config.Agentbooks, projects)
 			a.queue.CanWitness = book.CanWitness
 			a.queue.HasTranscript = book.TranscriptExists(a.config.Agentbooks, projects)
 			a.queue.TurnOpen = book.TurnOpenProbe(a.config.Agentbooks, projects)
 			a.queue.RuntimeBlock = book.RuntimeBlockProbe(a.config.Agentbooks)
 			a.queue.Binding = book.DeliveryBindingProbe(a.config.Agentbooks)
+			a.queue.Batch = msgq.BatchConfig{Enabled: a.config.Delivery.Batch, MaxMessages: a.config.Delivery.BatchMaxMessages, MaxBytes: a.config.Delivery.BatchMaxBytes, Targets: a.config.Delivery.BatchTargets}
+			a.queue.CanBatch = book.CanBatch
+			a.queue.BatchGate = a.queue.CLIBatchCheck()
 			if a.config.StateDir != "" {
 				a.queue.DeferCold = delivery.AnnounceDeferrer(a.config.StateDir, book.AnnounceWarmProbe(a.config.Agentbooks))
 			}

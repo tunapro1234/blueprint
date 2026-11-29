@@ -1822,28 +1822,11 @@ func (c *Client) clearWithCtrlU(ctx context.Context, session string, mine []stri
 			return clearStopped(ErrTyping, pane)
 		}
 	} else {
-		owned, ours := StuckPaste(pane, mine)
+		owned, ours := ClearOwned(pane, mine)
 		if !ours {
 			return clearStopped(ErrTyping, pane)
 		}
-		if _, _, readable := composerBoxAt(pane); !readable {
-			return clearStopped(ErrTyping, pane)
-		}
 		ownedText = stripSpace(owned)
-		visibleText, readable := composerBoxText(pane)
-		// An intact clipped prefix/suffix is a substring. A torn rendering may
-		// omit interior characters, so keep the existing related-paste recovery
-		// for that case, but reject extra text appended around our whole message.
-		// The one appended text that is ours is a mention completion: Claude
-		// Code's picker extended our trailing @token (mentionCompleted). Refusing
-		// it left q915605609's completed copy in the composer with nothing able
-		// to remove it (2026-11-21). Each C-u then removes a row from the end, so
-		// the tail check below sees a prefix of this view and keeps going.
-		if !readable || visibleText == "" ||
-			(!mentionCompleted(pane, owned) && !strings.Contains(ownedText, visibleText) &&
-				(strings.Contains(visibleText, ownedText) || !relatedPaste(visibleText, ownedText))) {
-			return clearStopped(ErrTyping, pane)
-		}
 		width, widthErr := c.paneWidth(ctx, session)
 		if widthErr != nil {
 			return clearStopped(fmt.Errorf("%w: pane width unavailable: %v", ErrTyping, widthErr), pane)
@@ -1912,6 +1895,37 @@ func (c *Client) clearWithCtrlU(ctx context.Context, session string, mine []stri
 		}
 	}
 	return clearStopped(ErrTyping, pane)
+}
+
+// ClearOwned is the check clearWithCtrlU makes before its first C-u: the
+// composer must hold one of mine (StuckPaste), readable, with nothing of
+// anyone else's around it. It returns the text it would erase. It reads only
+// the pane, so tests can ask it about a captured screen.
+func ClearOwned(pane string, mine []string) (string, bool) {
+	owned, ours := StuckPaste(pane, mine)
+	if !ours {
+		return "", false
+	}
+	if _, _, readable := composerBoxAt(pane); !readable {
+		return "", false
+	}
+	ownedText := stripSpace(owned)
+	visibleText, readable := composerBoxText(pane)
+	// An intact clipped prefix/suffix is a substring. A torn rendering may
+	// omit interior characters, so keep the existing related-paste recovery
+	// for that case, but reject extra text appended around our whole message.
+	// The one appended text that is ours is a mention completion: Claude
+	// Code's picker extended our trailing @token (mentionCompleted). Refusing
+	// it left q915605609's completed copy in the composer with nothing able
+	// to remove it (2026-11-21). Each C-u then removes a row from the end, so
+	// the tail check in clearWithCtrlU sees a prefix of this view and keeps
+	// going.
+	if !readable || visibleText == "" ||
+		(!mentionCompleted(pane, owned) && !strings.Contains(ownedText, visibleText) &&
+			(strings.Contains(visibleText, ownedText) || !relatedPaste(visibleText, ownedText))) {
+		return "", false
+	}
+	return owned, true
 }
 
 // composerClearBudget sizes one clear pass from the full message rather than

@@ -59,6 +59,7 @@ type Config struct {
 	Windows             WindowsConfig           `json:"windows" yaml:"windows"`
 	ClaudeAccounts      ClaudeAccountsConfig    `json:"claudeAccounts" yaml:"claudeAccounts"`
 	Announce            AnnounceConfig          `json:"announce" yaml:"announce"`
+	Delivery            DeliveryConfig          `json:"delivery" yaml:"delivery"`
 	// Modules records which opt-in modules are enabled (internal/modules).
 	// ModulesSet is false when the file has no modules key: an install from
 	// before modules existed, which internal/modules migrates.
@@ -91,6 +92,26 @@ type AnnounceConfig struct {
 // DefaultAnnounceRate is how many warm agents an announcement reaches per
 // minute when the config does not say.
 const DefaultAnnounceRate = 6
+
+// DeliveryConfig tunes message delivery. Batch (off by default) lets the
+// queue paste the plain local messages waiting next in a Claude agent's line
+// as ONE prompt when the agent frees up, instead of one message per pass;
+// BatchMaxMessages and BatchMaxBytes bound that prompt (0 means the default,
+// negative values are rejected). BatchTargets, when not empty, limits it to
+// those agents (exact names). See docs/message-delivery.md.
+type DeliveryConfig struct {
+	Batch            bool     `json:"batch" yaml:"batch"`
+	BatchMaxMessages int      `json:"batchMaxMessages" yaml:"batchMaxMessages"`
+	BatchMaxBytes    int      `json:"batchMaxBytes" yaml:"batchMaxBytes"`
+	BatchTargets     []string `json:"batchTargets,omitempty" yaml:"batchTargets,omitempty"`
+}
+
+const (
+	// DefaultBatchMaxMessages and DefaultBatchMaxBytes bound a combined paste
+	// when the config enables batching without saying how much.
+	DefaultBatchMaxMessages = 10
+	DefaultBatchMaxBytes    = 12000
+)
 
 // LifecycleConfig controls throwaway local registrations. Both defaults are
 // enabled; users can independently keep bp run registrations persistent or
@@ -286,6 +307,7 @@ type overrides struct {
 	Windows             *WindowsConfig           `json:"windows" yaml:"windows"`
 	ClaudeAccounts      *claudeAccountsOverrides `json:"claudeAccounts" yaml:"claudeAccounts"`
 	Announce            *announceOverrides       `json:"announce" yaml:"announce"`
+	Delivery            *deliveryOverrides       `json:"delivery" yaml:"delivery"`
 	Modules             *map[string]bool         `json:"modules" yaml:"modules"`
 }
 
@@ -311,6 +333,13 @@ type claudeAccountsOverrides struct {
 
 type announceOverrides struct {
 	RatePerMinute *int `json:"ratePerMinute" yaml:"ratePerMinute"`
+}
+
+type deliveryOverrides struct {
+	Batch            *bool     `json:"batch" yaml:"batch"`
+	BatchMaxMessages *int      `json:"batchMaxMessages" yaml:"batchMaxMessages"`
+	BatchMaxBytes    *int      `json:"batchMaxBytes" yaml:"batchMaxBytes"`
+	BatchTargets     *[]string `json:"batchTargets" yaml:"batchTargets"`
 }
 
 type lifecycleOverrides struct {
@@ -463,6 +492,14 @@ func loadWithWarning(getenv func(string) string, stat func(string) (os.FileInfo,
 	if result.Announce.RatePerMinute < 0 {
 		return Config{}, fmt.Errorf("parse %s: announce: ratePerMinute must be 0 (deliver at once) or a positive number of agents per minute", path)
 	}
+	if result.Delivery.BatchMaxMessages < 0 || result.Delivery.BatchMaxBytes < 0 {
+		return Config{}, fmt.Errorf("parse %s: delivery: batchMaxMessages and batchMaxBytes must be 0 (the default) or positive", path)
+	}
+	for _, name := range result.Delivery.BatchTargets {
+		if strings.TrimSpace(name) != name || name == "" {
+			return Config{}, fmt.Errorf("parse %s: delivery: batchTargets must list exact agent names (empty or padded entry %q)", path, name)
+		}
+	}
 	return result, nil
 }
 
@@ -526,6 +563,7 @@ func defaults(home string, legacy bool) Config {
 			Windows:          windows,
 			ClaudeAccounts:   DefaultClaudeAccounts(),
 			Announce:         AnnounceConfig{RatePerMinute: DefaultAnnounceRate},
+			Delivery:         DeliveryConfig{BatchMaxMessages: DefaultBatchMaxMessages, BatchMaxBytes: DefaultBatchMaxBytes},
 			LocalObservation: true,
 			LocalMouse:       true,
 			UpdateCheck:      true,
@@ -543,6 +581,7 @@ func defaults(home string, legacy bool) Config {
 		Windows:          windows,
 		ClaudeAccounts:   DefaultClaudeAccounts(),
 		Announce:         AnnounceConfig{RatePerMinute: DefaultAnnounceRate},
+		Delivery:         DeliveryConfig{BatchMaxMessages: DefaultBatchMaxMessages, BatchMaxBytes: DefaultBatchMaxBytes},
 		LocalObservation: true,
 		LocalMouse:       true,
 		UpdateCheck:      true,
@@ -569,6 +608,20 @@ func apply(result *Config, values overrides) {
 	}
 	if values.Announce != nil && values.Announce.RatePerMinute != nil {
 		result.Announce.RatePerMinute = *values.Announce.RatePerMinute
+	}
+	if values.Delivery != nil {
+		if values.Delivery.Batch != nil {
+			result.Delivery.Batch = *values.Delivery.Batch
+		}
+		if values.Delivery.BatchMaxMessages != nil {
+			result.Delivery.BatchMaxMessages = *values.Delivery.BatchMaxMessages
+		}
+		if values.Delivery.BatchMaxBytes != nil {
+			result.Delivery.BatchMaxBytes = *values.Delivery.BatchMaxBytes
+		}
+		if values.Delivery.BatchTargets != nil {
+			result.Delivery.BatchTargets = append([]string(nil), *values.Delivery.BatchTargets...)
+		}
 	}
 	if values.Lifecycle != nil && values.Lifecycle.EphemeralDefault != nil {
 		result.Lifecycle.EphemeralDefault = *values.Lifecycle.EphemeralDefault

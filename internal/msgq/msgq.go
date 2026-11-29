@@ -115,6 +115,17 @@ type Message struct {
 	// dispatch). Zero, and every record written before the field existed,
 	// means not held. An older bp ignores the field and delivers at once.
 	NotBefore float64 `json:"notBefore,omitempty"`
+	// Batch is set on every record that went into its target as part of ONE
+	// combined paste (Queue.Batch). Each member keeps its own id, status and
+	// witness verdict; Batch is what lets recovery rebuild the exact text that
+	// was pasted. Nil, and every record written before the field existed, means
+	// the record was pasted on its own.
+	Batch *BatchInfo `json:"batch,omitempty"`
+	// Fmt is stamped on every record this bp writes (recordFormat). An older
+	// bp drops it when it rewrites a record and never sets it on one it
+	// creates, so a fresh record without it shows that an older bp is still
+	// writing to this queue (see noteOlderWriters).
+	Fmt int `json:"fmt,omitempty"`
 	// wire is the body actually pasted into the pane: the raw Msg for a local
 	// caller, or the guard-framed body for a record whose Origin crossed a trust
 	// boundary. It is computed per dispatch pass by Queue.Render in
@@ -197,6 +208,11 @@ type Queue struct {
 	// outcome. The dependency runs this way round because msgq must not know what
 	// a transcript is; the daemon binds book.CanWitness here.
 	CanWitness func(text string) bool
+	// WitnessAll, when set, is Witness for several texts to one target at
+	// once, answered in order from one read of the transcript. Dispatch uses
+	// it for the members of a combined paste; without it each text costs one
+	// Witness call. It is used only alongside Witness.
+	WitnessAll func(to string, texts []string, since time.Time) []bool
 	// HasTranscript reports whether a TARGET has a transcript at all. A Hermes
 	// pane keeps none, so its unverified records can never be confirmed — waiting
 	// the witness window out on them is fifteen minutes of pure delay, and the
@@ -243,10 +259,34 @@ type Queue struct {
 	// with queue dispatch. Standalone daemon queues leave it unset and use flock.
 	// Reentrancy is per process, so a caller that types from several goroutines
 	// must serialize those call chains itself.
-	PaneLock    func(session string) (func(), error)
-	paneLockMu  sync.RWMutex
-	prepareOnce sync.Once
-	mu          sync.Mutex
+	PaneLock func(session string) (func(), error)
+	// Batch turns combined delivery on (see BatchConfig and batch.go). The
+	// zero value is off and keeps every pass exactly as it was.
+	Batch BatchConfig
+	// CanBatch reports whether a target whose delivery binding is binding has
+	// a composer and a transcript witness that were verified for combined
+	// pastes. A nil hook never batches. The daemon and the CLI bind
+	// book.CanBatch, which accepts Claude Code panes only.
+	CanBatch func(to, binding string) bool
+	// BatchGate, when set, is asked before a combined paste starts. A
+	// non-empty answer says why combined delivery must not start now (the
+	// other bp process on this host may not understand batch records); the
+	// pass then delivers one record per paste and reports the reason once.
+	BatchGate       func() string
+	batchGateLogged string
+	// olderLog* cache the last read of the message log's tail
+	// (olderLogLine).
+	olderLogKey string
+	olderLogAt  float64
+	olderLogID  string
+	// SlowPass, when positive, makes a dispatch pass that ran longer than it
+	// report one line naming its slowest targets, at most once per
+	// slowPassEvery. Only the daemon sets it; a CLI pass stays quiet.
+	SlowPass       time.Duration
+	slowPassLogged time.Time
+	paneLockMu     sync.RWMutex
+	prepareOnce    sync.Once
+	mu             sync.Mutex
 }
 
 func New(root string) *Queue {
@@ -482,7 +522,8 @@ func (q *Queue) enqueueLocked(to, from, text string, opts enqueueOptions) (strin
 		return "", err
 	}
 	message := Message{ID: base, To: to, From: from, Msg: text, TS: float64(now.UnixNano()) / 1e9,
-		Reason: opts.reason, NoRepaste: opts.noRepaste, ForceBusy: opts.force, Kind: opts.kind, NotBefore: opts.notBefore}
+		Reason: opts.reason, NoRepaste: opts.noRepaste, ForceBusy: opts.force, Kind: opts.kind, NotBefore: opts.notBefore,
+		Fmt: recordFormat}
 	if q.Sender != nil && q.Sender.Label == from {
 		evidence := *q.Sender
 		message.Sender = &evidence
@@ -655,7 +696,7 @@ func read(path string) (Message, error) {
 	}
 	message.Status = englishStatus(message.Status)
 	message.clearDeliveredWait()
-	return message, err
+	return fromDisk(message), err
 }
 
 func (message *Message) clearDeliveredWait() {
@@ -774,33 +815,7 @@ func (q *Queue) pendingRecords() ([]record, []badRecord, error) {
 			bad = append(bad, badRecord{path: path, err: readErr})
 			continue
 		}
-		// Render the delivery body once, here, the single place dispatch reads
-		// records. A render failure is carried on the record (not dropped to a
-		// badRecord) so it stays visible to the dedup and display readers that
-		// also call pendingRecords; only dispatchRecord holds it and never
-		// pastes it raw. Dispatch keeps delivering the rest. (D3.)
-		rec := record{path: path, Message: message}
-		if q.Render != nil {
-			wire, rerr := q.Render(message)
-			if rerr != nil {
-				rec.renderErr = fmt.Errorf("render delivery body: %w", rerr)
-			} else {
-				rec.wire = wire
-			}
-		}
-		// The trailing-mention rule is applied to the delivery body as well as at
-		// intake, so a record queued before the rule existed (q915605609 sat
-		// pending across the deploy that introduced it) is pasted in the same safe
-		// form as a new one. The rewrite only appends a space, which neither the
-		// composer checks (whitespace stripped) nor the transcript witness
-		// (trimmed) can see, so the old record still recognises its own earlier
-		// paste and its own transcript entry.
-		if rec.renderErr == nil {
-			if wire, changed := messagetext.NeutralizeTrailingMention(rec.Wire()); changed {
-				rec.wire = wire
-			}
-		}
-		records = append(records, rec)
+		records = append(records, q.rendered(path, message))
 	}
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].TS != records[j].TS {
@@ -809,6 +824,40 @@ func (q *Queue) pendingRecords() ([]record, []badRecord, error) {
 		return records[i].ID < records[j].ID
 	})
 	return records, bad, nil
+}
+
+// rendered pairs a stored message with the body dispatch pastes for it. It is
+// the one place that body is computed, so a pending record, a closed batch
+// member being rebuilt for recovery and a restarted process all arrive at the
+// same bytes.
+func (q *Queue) rendered(path string, message Message) record {
+	// Render the delivery body once, here, the single place dispatch reads
+	// records. A render failure is carried on the record (not dropped to a
+	// badRecord) so it stays visible to the dedup and display readers that
+	// also call pendingRecords; only dispatchRecord holds it and never
+	// pastes it raw. Dispatch keeps delivering the rest. (D3.)
+	rec := record{path: path, Message: message}
+	if q.Render != nil {
+		wire, rerr := q.Render(message)
+		if rerr != nil {
+			rec.renderErr = fmt.Errorf("render delivery body: %w", rerr)
+		} else {
+			rec.wire = wire
+		}
+	}
+	// The trailing-mention rule is applied to the delivery body as well as at
+	// intake, so a record queued before the rule existed (q915605609 sat
+	// pending across the deploy that introduced it) is pasted in the same safe
+	// form as a new one. The rewrite only appends a space, which neither the
+	// composer checks (whitespace stripped) nor the transcript witness
+	// (trimmed) can see, so the old record still recognises its own earlier
+	// paste and its own transcript entry.
+	if rec.renderErr == nil {
+		if wire, changed := messagetext.NeutralizeTrailingMention(rec.Wire()); changed {
+			rec.wire = wire
+		}
+	}
+	return rec
 }
 
 func (q *Queue) List() ([]Message, error) {
@@ -848,8 +897,12 @@ func (q *Queue) Status(id string) (string, error) {
 		// operator would keep waiting for a delivery that is now in the
 		// transcript's hands.
 		if message.NoRepaste {
+			why := message.Reason
+			if note := batchNote(message); note != "" {
+				why += "; " + note
+			}
 			return fmt.Sprintf("PENDING (will not be pasted again): %s — %s (%d seconds queued); inspect: bp peek %s",
-				message.To, message.Reason, seconds, message.To), nil
+				message.To, why, seconds, message.To), nil
 		}
 		// A forced record says that it is forced. Plain "PENDING" would read as an
 		// ordinary wait, and this one is deliberately out of order: somebody asked
@@ -885,6 +938,9 @@ func (q *Queue) Status(id string) (string, error) {
 	}
 	if message, err := read(filepath.Join(q.done(), id+".json")); err == nil {
 		when := time.Unix(0, int64(message.Finished*1e9)).Local().Format("15:04")
+		if note := batchNote(message); note != "" {
+			return fmt.Sprintf("%s: %s (at %s; %s)", strings.ToUpper(message.Status), message.To, when, note), nil
+		}
 		return fmt.Sprintf("%s: %s (at %s)", strings.ToUpper(message.Status), message.To, when), nil
 	}
 	return fmt.Sprintf("UNKNOWN: %s is not in the records (records older than 2 days are removed)", id), nil
@@ -1298,8 +1354,19 @@ const tornClearMax = 2
 // touch — a forced record (see the interlock note at the call site), a pane that
 // refuses, or a composer holding something else.
 func (q *Queue) finishHangingPaste(ctx context.Context, target Target, rec record) (bool, error) {
+	return q.finishHangingUnit(ctx, target, singleUnit(rec))
+}
+
+// finishHangingUnit is finishHangingPaste for what one delivery pasted: the
+// composer must hold that whole text, and for a combined paste the witness must
+// then confirm every member. A unit that may not be acted on gets no key.
+func (q *Queue) finishHangingUnit(ctx context.Context, target Target, u unit) (bool, error) {
+	rec := u.lead()
 	if rec.ForceBusy {
 		return false, nil
+	}
+	if !u.act || !u.known || u.submitted {
+		return false, errors.New(batchWithdrawnNote)
 	}
 	release, err := q.lockPane(rec.To)
 	if err != nil {
@@ -1312,17 +1379,33 @@ func (q *Queue) finishHangingPaste(ctx context.Context, target Target, rec recor
 	if reason := q.recoveryBlock(rec); reason != "" {
 		return false, fmt.Errorf("%s", reason)
 	}
-	submitted, err := target.SubmitStuck(ctx, rec.To, []string{rec.Wire()})
-	if err == nil && !submitted {
-		// No key went in: the box does not hold the text verbatim. It may
-		// hold our paste collapsed into a chip (see submitChip).
-		err = q.submitChip(ctx, target, rec)
+	var submitted bool
+	if u.batch() {
+		// A combined paste is acted on only when the composer holds exactly
+		// its text, or a chip that can stand for nothing else (unit.holdsChip).
+		pane, captureErr := target.CaptureAnsi(ctx, rec.To)
+		switch {
+		case captureErr != nil:
+			return false, captureErr
+		case bptmux.ExactText(pane, u.wire):
+			submitted, err = target.SubmitStuck(ctx, rec.To, []string{u.wire})
+		case u.holdsChip(pane):
+			err = q.submitChip(ctx, target, rec, u.wire)
+		default:
+			return false, nil
+		}
+	} else {
+		submitted, err = target.SubmitStuck(ctx, rec.To, []string{u.wire})
+		if err == nil && !submitted {
+			// No key went in: the box does not hold the text verbatim. It may
+			// hold our paste collapsed into a chip (see submitChip).
+			err = q.submitChip(ctx, target, rec, u.wire)
+		}
 	}
 	if err != nil && !errors.Is(err, bptmux.ErrSubmitUnconfirmed) {
 		return false, err
 	}
-	since := time.Unix(0, int64(rec.TS*1e9))
-	if q.Witness != nil && q.Witness(rec.To, rec.Wire(), since) {
+	if q.witnessedUnit(u) {
 		return true, nil
 	}
 	if err != nil {
@@ -1354,12 +1437,12 @@ type chipSubmitter interface {
 // its content, so the screen can never confirm it: any Enter is reported as
 // ErrSubmitUnconfirmed and only the transcript witness can close the record.
 // A text the witness cannot recognise is never submitted this way.
-func (q *Queue) submitChip(ctx context.Context, target Target, rec record) error {
+func (q *Queue) submitChip(ctx context.Context, target Target, rec record, wire string) error {
 	chipper, ok := target.(chipSubmitter)
-	if !ok || !rec.NoRepaste || (q.CanWitness != nil && !q.CanWitness(rec.Wire())) {
+	if !ok || !rec.NoRepaste || (q.CanWitness != nil && !q.CanWitness(wire)) {
 		return nil
 	}
-	submitted, err := chipper.SubmitStuckChip(ctx, rec.To, rec.Wire())
+	submitted, err := chipper.SubmitStuckChip(ctx, rec.To, wire)
 	if err == nil && !submitted {
 		return nil
 	}
@@ -1370,6 +1453,17 @@ func (q *Queue) submitChip(ctx context.Context, target Target, rec record) error
 }
 
 func (q *Queue) clearTornPaste(ctx context.Context, target Target, rec record) (bool, error) {
+	return q.clearTornUnit(ctx, target, singleUnit(rec))
+}
+
+// clearTornUnit erases a torn copy of what one delivery pasted. A combined
+// paste is never cleared this way: a torn copy of it cannot be told apart from
+// a torn copy of another paste closely enough to erase it (recoverBatch).
+func (q *Queue) clearTornUnit(ctx context.Context, target Target, u unit) (bool, error) {
+	rec := u.lead()
+	if u.batch() {
+		return false, errors.New("bp does not clear a torn combined paste")
+	}
 	release, err := q.lockPane(rec.To)
 	if err != nil {
 		return false, err
@@ -1381,7 +1475,7 @@ func (q *Queue) clearTornPaste(ctx context.Context, target Target, rec record) (
 	if reason := q.recoveryBlock(rec); reason != "" {
 		return false, fmt.Errorf("%s", reason)
 	}
-	return target.ClearDelivered(ctx, rec.To, []string{rec.Wire()})
+	return target.ClearDelivered(ctx, rec.To, []string{u.wire})
 }
 
 func (q *Queue) recoveryBlock(rec record) string {
@@ -1462,6 +1556,15 @@ func (q *Queue) resolveNoticeHome(ctx context.Context, target Target, from, id s
 }
 
 func (q *Queue) settleUnrepasted(ctx context.Context, target Target, path string, message Message, report func(string)) bool {
+	return q.settleUnit(ctx, target, singleUnit(record{path: path, Message: message}), report)
+}
+
+// settleUnit is settleUnrepasted for what one delivery pasted. The members of
+// a combined paste are judged once, on the combined text, from one window that
+// runs from the paste, and all close with the same status in the same pass;
+// each sender hears about its own message.
+func (q *Queue) settleUnit(ctx context.Context, target Target, u unit, report func(string)) bool {
+	message := u.lead().Message
 	// The window exists to give the transcript witness time. A target that keeps
 	// no transcript has no witness to wait for, so it is settled at once.
 	witnessCanFindText := q.CanWitness == nil || q.CanWitness(message.Wire())
@@ -1474,17 +1577,29 @@ func (q *Queue) settleUnrepasted(ctx context.Context, target Target, path string
 	if message.NotBefore > 0 && message.UnverifiedAt > windowStart {
 		windowStart = message.UnverifiedAt
 	}
+	// A combined paste waits from the moment it was pasted: its younger
+	// members were queued later than its head, and all of them settle together.
+	if message.Batch != nil && message.Batch.At > windowStart {
+		windowStart = message.Batch.At
+	}
 	if !knownNotDelivered && witnessPossible && q.Now().Sub(time.Unix(0, int64(windowStart*1e9))) < witnessWindow {
 		return false
 	}
 	// Ask the pane what is true NOW. A notice written from the failure's own
 	// memory describes a moment that has usually passed.
+	// A combined paste gets a verdict only from its exact text (or a chip that
+	// can stand for nothing else), never a torn one, and none at all once a
+	// member was witnessed or its text cannot be rebuilt.
 	hanging, torn := false, false
-	if target != nil {
+	if target != nil && u.known && !u.submitted {
 		if pane, err := target.CaptureAnsi(ctx, message.To); err == nil {
-			hanging = bptmux.ExactPaste(pane, []string{message.Wire()}) ||
-				(strings.HasPrefix(message.Reason, hangingPasteReason) && bptmux.ClaudeChipFor(pane, message.Wire()))
-			torn = bptmux.DamagedPaste(pane, []string{message.Wire()})
+			if u.batch() {
+				hanging = u.holdsExact(pane) || (strings.HasPrefix(message.Reason, hangingPasteReason) && u.holdsChip(pane))
+			} else {
+				hanging = bptmux.ExactPaste(pane, []string{u.wire}) ||
+					(strings.HasPrefix(message.Reason, hangingPasteReason) && bptmux.ClaudeChipFor(pane, u.wire))
+				torn = bptmux.DamagedPaste(pane, []string{u.wire})
+			}
 		}
 	}
 	// Neither an unknown injection nor a torn composer may be labelled delivered.
@@ -1497,35 +1612,41 @@ func (q *Queue) settleUnrepasted(ctx context.Context, target Target, path string
 	case message.Reason == exhaustedReason:
 		status = "not delivered (verification failed)"
 	}
-	if q.shouldNotify(message) {
-		// Notified is persisted BEFORE the notice is queued. A crash in between
-		// costs one missing notice; the other order would risk sending the same
-		// notice on every later pass, and duplicated messages are the very bug
-		// this change exists to end.
-		message.Notified = true
-		q.update(path, message, report)
-		home := q.resolveNoticeHome(ctx, target, message.From, message.ID, report)
-		if home != "" {
-			if _, err := q.enqueueLocked(home, "bp", noticeText(message, hanging, torn, q.frameExternal(message)), enqueueOptions{}); err != nil {
-				if report != nil {
-					report(fmt.Sprintf("msgq: sender notice for %s could not be delivered: %v", message.ID, err))
+	closed := true
+	for _, member := range u.members {
+		path, message := member.path, member.Message
+		if q.shouldNotify(message) {
+			// Notified is persisted BEFORE the notice is queued. A crash in between
+			// costs one missing notice; the other order would risk sending the same
+			// notice on every later pass, and duplicated messages are the very bug
+			// this change exists to end.
+			message.Notified = true
+			q.update(path, message, report)
+			home := q.resolveNoticeHome(ctx, target, message.From, message.ID, report)
+			if home != "" {
+				text := noticeText(message, hanging, torn, q.frameExternal(message))
+				if _, err := q.enqueueLocked(home, "bp", text, enqueueOptions{}); err != nil {
+					if report != nil {
+						report(fmt.Sprintf("msgq: sender notice for %s could not be delivered: %v", message.ID, err))
+					}
+				} else if report != nil {
+					report(fmt.Sprintf("msgq: delivery of %s was unverified; sender %s was notified (%s)", message.ID, message.From, home))
 				}
-			} else if report != nil {
-				report(fmt.Sprintf("msgq: delivery of %s was unverified; sender %s was notified (%s)", message.ID, message.From, home))
 			}
 		}
-	}
-	if err := q.finish(path, message, status); err != nil {
-		if report != nil {
-			report(fmt.Sprintf("msgq: could not finish %s: %v", message.ID, err))
+		if err := q.finish(path, message, status); err != nil {
+			if report != nil {
+				report(fmt.Sprintf("msgq: could not finish %s: %v", message.ID, err))
+			}
+			closed = false
+			continue
 		}
-		return false
+		if report != nil {
+			report(fmt.Sprintf("%s: %s -> %s (transcript witness did not find it within %s); inspect: bp peek %s",
+				strings.ToUpper(status), message.ID, message.To, witnessWindow, message.To))
+		}
 	}
-	if report != nil {
-		report(fmt.Sprintf("%s: %s -> %s (transcript witness did not find it within %s); inspect: bp peek %s",
-			strings.ToUpper(status), message.ID, message.To, witnessWindow, message.To))
-	}
-	return true
+	return closed
 }
 
 // shouldNotify keeps the notice from becoming noise or a loop: it goes out once
@@ -1576,9 +1697,22 @@ func noticeText(message Message, stillHanging, stillTorn, external bool) string 
 	} else if strings.HasPrefix(message.Reason, damagedPasteReason) {
 		state = "A TORN COPY WAS NOT SENT and no composer text remains; bp did not clear or resend it — resend only if it did not arrive"
 	}
+	if !stillHanging && message.Reason == batchHeldReason {
+		state = "UNCONFIRMED, AND THE COMPOSER WAS NOT EMPTY: the combined paste may still be there, as text or as a paste chip; bp pressed no key on it — inspect the pane, and if it is still there remove it with bp qclear " + message.ID + " or submit it yourself"
+	}
+	if !stillHanging && message.Reason == batchUnreadReason {
+		state = "UNCONFIRMED, AND bp COULD NOT READ THE TARGET'S SCREEN: the combined paste may or may not still be in the composer; bp pressed no key on it — inspect the pane, and if it is still there remove it with bp qclear " + message.ID + " or submit it yourself"
+	}
 	if blockedAt := strings.Index(message.Reason, "; recovery blocked: "); stillHanging && blockedAt >= 0 {
 		blocker := strings.TrimSpace(message.Reason[blockedAt+len("; recovery blocked: "):])
 		state = fmt.Sprintf("STILL HANGING: the exact message is in the composer RIGHT NOW and has not been sent — bp left it untouched because ownership is unverified (%s); do not press Enter until the target binding is verified", blocker)
+	}
+	// A combined paste's members share one outcome; the clause stands as its
+	// own sentence between the state and the advice, never run into the
+	// quoted text.
+	together := ""
+	if note := batchNote(message); note != "" {
+		together = "It was " + note + "; they share this outcome. "
 	}
 	result := "delivery was unverified"
 	if stillHanging || stillTorn || strings.HasPrefix(message.Reason, damagedPasteReason) || message.Reason == exhaustedReason {
@@ -1599,17 +1733,27 @@ func noticeText(message Message, stillHanging, stillTorn, external bool) string 
 				src = strings.TrimSpace(src + " " + message.Origin.PeerID)
 			}
 		}
-		return fmt.Sprintf("bp: %s (message %s to %s, from %s — external, body withheld). %s. Inspect with bp peek %s; check delivery with bp qstat %s.",
-			result, message.ID, message.To, src, state, message.To, message.ID)
+		return fmt.Sprintf("bp: %s (message %s to %s, from %s — external, body withheld). %s. %sInspect with bp peek %s; check delivery with bp qstat %s.",
+			result, message.ID, message.To, src, state, together, message.To, message.ID)
 	}
-	return fmt.Sprintf("bp: %s (message %s to %s). %s. Inspect with bp peek %s. Start: %s",
-		result, message.ID, message.To, state, message.To, string(head))
+	return fmt.Sprintf("bp: %s (message %s to %s). %s. %sInspect with bp peek %s. Start: %s",
+		result, message.ID, message.To, state, together, message.To, string(head))
 }
+
+// writeFault, when set (tests only), is asked before a pending record is
+// rewritten or closed and fails the write with the error it returns.
+var writeFault func(path string) error
 
 // writePending rewrites a pending record in place, atomically. The temp file is
 // created without a .json suffix so a concurrent List/Dispatch glob cannot pick
 // it up half-written.
 func writePending(path string, message Message) error {
+	if writeFault != nil {
+		if err := writeFault(path); err != nil {
+			return err
+		}
+	}
+	message = onDisk(message)
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".reason-*")
 	if err != nil {
 		return err
@@ -1640,9 +1784,15 @@ func (q *Queue) finish(path string, message Message, status string) error {
 	if err := os.MkdirAll(q.done(), 0755); err != nil {
 		return err
 	}
+	if writeFault != nil {
+		if err := writeFault(path); err != nil {
+			return err
+		}
+	}
 	message.Status = status
 	message.clearDeliveredWait()
 	message.Finished = float64(q.Now().UnixNano()) / 1e9
+	message = onDisk(message)
 	target := filepath.Join(q.done(), message.ID+".json")
 	tmp, err := os.CreateTemp(q.done(), ".done-*.json")
 	if err != nil {
@@ -1708,6 +1858,25 @@ type lineState struct {
 	// records were sorted in front of it, because there is nothing of the
 	// earlier message in the composer for it to collide with.
 	waitingHead string
+	// records is the whole line in delivery order and consumed the ids this
+	// pass has already decided for as members of a combined paste (batch.go).
+	// A consumed record is not looked at again in the same pass: its file
+	// may already be closed, and its state was written with the batch.
+	records  []record
+	consumed map[string]bool
+	// batchSeen is this pass's witness answer per combined paste: batch id,
+	// then member id (see batchWitnessed).
+	batchSeen map[string]map[string]bool
+}
+
+// consume marks records decided for as part of a combined paste.
+func (l *lineState) consume(recs ...record) {
+	if l.consumed == nil {
+		l.consumed = map[string]bool{}
+	}
+	for _, rec := range recs {
+		l.consumed[rec.ID] = true
+	}
 }
 
 // block records that this record is holding the line. The FIRST blocker wins, so
@@ -1869,10 +2038,16 @@ func (q *Queue) dispatchPass(ctx context.Context, target Target, selected map[st
 			report(fmt.Sprintf("msgq: could not read %s: %v", broken.path, broken.err))
 		}
 	}
+	// With combined delivery on, every pass looks for writes by an older bp
+	// first: it would not understand a combined paste (see batchcap.go).
+	if q.Batch.Enabled {
+		q.noteOlderWriters(records, report)
+	}
 	// One line per target, walked target by target: a line is a queue and the
 	// records in it are only comparable with each other.
 	targets, byTarget := lines(records)
 	now := q.Now()
+	timing := passTiming{started: time.Now()}
 	for _, to := range targets {
 		if selected != nil {
 			if _, ok := selected[to]; !ok {
@@ -1886,14 +2061,20 @@ func (q *Queue) dispatchPass(ctx context.Context, target Target, selected map[st
 		if !released {
 			continue
 		}
-		line := &lineState{}
+		started := time.Now()
+		line := &lineState{records: byTarget[to]}
 		for _, rec := range byTarget[to] {
+			if line.consumed[rec.ID] {
+				continue
+			}
 			if !ordinary && q.deferCold(rec, line, report) {
 				continue
 			}
 			q.dispatchRecord(ctx, target, rec, line, report)
 		}
+		timing.add(to, len(byTarget[to]), time.Since(started))
 	}
+	q.reportSlowPass(timing, report)
 	return true, q.Cleanup()
 }
 
@@ -1947,11 +2128,212 @@ func lines(records []record) ([]string, map[string][]record) {
 // inFlight reports whether an ORDINARY record's text has already reached its
 // pane and the delivery is not settled: it was pasted and could not be verified
 // (NoRepaste with UnverifiedAt), or a torn or completed copy of it was cleared
-// from the composer and it waits to be sent again (TornClears). A forced record
+// from the composer and it waits to be sent again (TornClears). A member of a
+// combined paste is in flight from the moment its intent is written, and
+// stays in front of every other record until the whole paste settles: no
+// other text may go into the pane before that (see recoverBatch). A forced record
 // is never in flight in this sense; it keeps its place among the force records
 // and the follower interlock (forceReleased) governs it as before.
 func inFlight(rec record) bool {
-	return !rec.ForceBusy && ((rec.NoRepaste && rec.UnverifiedAt > 0) || rec.TornClears > 0)
+	return !rec.ForceBusy && (rec.Batch != nil || (rec.NoRepaste && rec.UnverifiedAt > 0) || rec.TornClears > 0)
+}
+
+// recoverUnit is the whole road of a record that may never be pasted again
+// (NoRepaste), taken for the unit it belongs to: the record alone, or every
+// still-pending member of its combined paste. Every step below reads, presses
+// or clears the one text that delivery put into the pane, and every member
+// gets the same outcome.
+func (q *Queue) recoverUnit(ctx context.Context, target Target, u unit, line *lineState, report func(string)) {
+	if u.batch() {
+		q.recoverBatch(ctx, target, u, line, report)
+		return
+	}
+	rec := u.lead()
+	// Right after an unverified submit the composer may still show the text
+	// that was already sent: under load (31-36 on 2026-10-08) Claude wrote
+	// two health-watch messages to its transcript, yet the next pass read
+	// them as hanging 1.5s later and closed both as "not delivered". Until
+	// the screen has had time to settle, only the witness above may decide.
+	if rec.UnverifiedAt > 0 && q.Now().Sub(time.Unix(0, int64(rec.UnverifiedAt*1e9))) < screenSettleGrace {
+		line.block(rec.ID)
+		return
+	}
+	if reason := q.recoveryBlock(rec); !rec.ForceBusy && reason != "" {
+		q.rememberUnit(u, reason, report)
+		// Unknown ownership cannot authorize keys. A readable exact/torn copy
+		// is already proof of non-delivery, so close it with a loud notice now.
+		seen := false
+		if pane, err := target.CaptureAnsi(ctx, rec.To); err == nil {
+			seen = true
+			settled := rec.Message
+			switch {
+			case bptmux.ExactPaste(pane, []string{u.wire}):
+				settled.Reason = hangingPasteReason + "; recovery blocked: " + reason
+			case bptmux.DamagedPaste(pane, []string{u.wire}):
+				settled.Reason = damagedPasteReason + "; recovery blocked: " + reason
+			default:
+				settled = Message{}
+			}
+			if settled.ID != "" {
+				if !q.settleUnit(ctx, target, u.withReason(settled.Reason), report) {
+					line.block(rec.ID)
+				}
+				return
+			}
+		}
+		if !q.settleUnit(ctx, target, u, report) {
+			if seen {
+				// The composer was read and holds no copy of this text: the
+				// record only waits for the witness. Ordinary records stay
+				// behind it; a force record may pass (lineState.waitingHead).
+				line.softBlock(rec.ID)
+			} else {
+				line.block(rec.ID)
+			}
+		}
+		return
+	}
+	// Before waiting the window out: is the text simply sitting in the
+	// composer, never submitted? The witness above already said it is not in
+	// the transcript, so if the box holds it EXACTLY then the delivery never
+	// completed and pressing Enter finishes it — no second paste, same
+	// message. Measured 2026-08-23: without this the paste hangs until a
+	// human presses Enter (probot-outreach did, on ig-kuanta) or until
+	// another message to the same target happens to resolve it.
+	// FORCED records are excluded, deliberately. The follower-force interlock
+	// (designed with ada, field-verified 2026-08-21) holds a second forced
+	// message while the first one still sits in the composer; finishing that
+	// first paste here would dissolve the state the interlock waits on. The
+	// case measured today was an ordinary record, so the fix is scoped to
+	// ordinary records — an interlock nobody has reported a problem with is
+	// not something to redesign as a side effect.
+	if submitted, err := q.finishHangingUnit(ctx, target, u); err == nil && submitted {
+		q.finishUnit(u, "delivered (hanging paste completed)", report)
+		return
+	} else if errors.Is(err, bptmux.ErrSubmitUnconfirmed) && rec.Reason != enterPendingReason {
+		// Our Enter went in but the screen has not caught up. The frames read
+		// right now still show the text, so judging them would close a
+		// message that is being submitted as "hanging" and tell its sender it
+		// failed. Restart the screen-settle grace from this Enter instead and
+		// let the witness decide.
+		unverifiedAt := float64(q.Now().UnixNano()) / 1e9
+		q.updateUnit(u, func(message *Message) {
+			message.Reason = enterPendingReason
+			message.UnverifiedAt = unverifiedAt
+		}, report)
+		if report != nil {
+			report(fmt.Sprintf("msgq: %s -> %s: Enter pressed on its hanging paste; waiting for the transcript witness", rec.ID, rec.To))
+		}
+		line.block(rec.ID)
+		return
+	} else if pane, err := target.CaptureAnsi(ctx, rec.To); err == nil && !rec.ForceBusy && holdsTorn(pane, u.wire) {
+		// A TORN copy of our message is sitting in the box. This is the one
+		// state in which "never paste again" may be lifted: the witness has
+		// already said the text is not in the transcript, and the mutilated
+		// copy on screen is positive evidence that this delivery never
+		// completed — so a fresh paste cannot be a duplicate. Erase it and
+		// let the ordinary path send the message whole.
+		//
+		// The alternative is what happened on 2026-08-25: the record sat
+		// telling a human to press Enter, and Enter delivered 81 characters
+		// of a 716-character instruction.
+		clearReason := damagedPasteReason
+		if rec.TornClears < tornClearMax {
+			if cleared, clearErr := q.clearTornUnit(ctx, target, u); clearErr == nil && cleared {
+				q.updateUnit(u, func(message *Message) {
+					message.NoRepaste = false
+					message.TornClears++
+					message.Attempts = 0
+					message.Reason = tornClearedReason
+				}, report)
+				if report != nil {
+					for _, member := range u.members {
+						report(fmt.Sprintf("msgq: %s had a torn copy in the composer; cleared and will be resent (%d/%d)", member.ID, member.TornClears+1, tornClearMax))
+					}
+				}
+				line.block(rec.ID)
+				return
+			} else if clearErr != nil {
+				clearReason += "; " + clearErr.Error()
+			}
+		}
+		// Could not erase it (busy pane, refusal, or the bound is spent):
+		// say plainly that Enter is the wrong key here.
+		q.rememberUnit(u, clearReason, report)
+		// With the budget spent this record can never be delivered by bp, so
+		// it must be CLOSED rather than held. Held is what happened to
+		// q379943625: the bound was reached on 25 Aug and the record sat
+		// pending until 31 Aug, blocking its target's line, until a human
+		// happened to clear the composer. A record bp cannot finish belongs
+		// in the sender's hands, with the reason attached.
+		if rec.TornClears >= tornClearMax {
+			// The reason travels with the records: settleUnit reads it to
+			// choose the closing status, and q.remember above only wrote it to
+			// disk.
+			if q.settleUnit(ctx, target, u.withReason(clearReason), report) {
+				return
+			}
+		}
+		line.block(rec.ID)
+		return
+	} else if err == nil && !rec.ForceBusy && (stillHolds(pane, u.wire) || (rec.Reason == enterPendingReason && bptmux.ClaudeChipFor(pane, u.wire))) {
+		// bp could not finish it (a damaged box, a busy or asking pane, a
+		// forced record) but the text IS still sitting there — so the record
+		// must say what a PERSON should do. The old wording named the
+		// mechanism ("waiting for the transcript witness"), which is true and
+		// useless: the witness cannot settle a message that was never
+		// submitted, and probot-outreach found three of these by looking at
+		// panes rather than at bp (2026-08-23). A reason that suggests no
+		// action is the silent kind of stuck.
+		//
+		// A Claude chip counts here only after bp's own Enter on it was not
+		// taken (enterPendingReason): before that it is not known to be stuck.
+		//
+		// Forced records skip this too: their held composer is the interlock
+		// doing its job, and it has its own ceiling below (holdForce). Two
+		// tests caught me changing that path tonight; the interlock stays
+		// exactly as ada and I built it.
+		reason := hangingPasteReason
+		if bptmux.DamagedPaste(pane, []string{u.wire}) {
+			reason = damagedPasteReason
+		}
+		unsettled := u.withReason(reason)
+		q.rememberUnit(unsettled, reason, report)
+		if !q.settleUnit(ctx, target, unsettled, report) {
+			line.block(rec.ID)
+		}
+		return
+	}
+	// The text is NOT in the composer any more (it was submitted, cleared, or
+	// the TUI dropped it). Two consequences, both measured 2026-08-23 when a
+	// record like this held probot-outreach's queue for 200 seconds and its
+	// advice sent them to press Enter on an empty composer:
+	//
+	//  - The reason must stop saying "one Enter finishes it". Nothing is
+	//    there to finish; the record is only aging toward its close.
+	//  - It must stop blocking the LINE. Head-of-line exists so a later
+	//    message cannot overtake one that is about to be delivered — but this
+	//    record will never be pasted again, and the pane it guards is free.
+	//    Holding the queue behind it buys nothing and costs every message
+	//    after it. A forced record still holds, because its interlock is a
+	//    different promise (see holdForce).
+	// Only the two "text was hanging" wordings are replaced. A record that got
+	// here through exhausted attempts keeps ITS reason, because
+	// settleUnit reads it to choose the closing status — overwriting it
+	// would report a proven failure as a probable delivery. (Caught by
+	// TestProvenFailureBacksOffAndStopsAtThreeAttempts, which is exactly the
+	// kind of thing a blanket assignment breaks quietly.)
+	if rec.Reason == unverifiedReason || rec.Reason == pasteNotVisibleReason || rec.Reason == hangingPasteReason || rec.Reason == enterPendingReason || strings.HasPrefix(rec.Reason, damagedPasteReason) {
+		q.rememberUnit(u, unverifiedGoneReason, report)
+	}
+	if !q.settleUnit(ctx, target, u, report) && rec.ForceBusy {
+		line.block(rec.ID)
+		if rec.ForceBusy {
+			// A forced message whose paste could not be confirmed holds the line
+			// like any other, but with a ceiling: see forceReleased.
+			line.holdForce(rec.ID, rec.ForcedAt)
+		}
+	}
 }
 
 // dispatchRecord decides what happens to ONE pending record in this pass.
@@ -1994,8 +2376,7 @@ func (q *Queue) dispatchRecord(ctx context.Context, target Target, rec record, l
 	}
 	// Delivery is a past fact, independent of the current pane, runtime or turn.
 	// Legacy cleanup records already contain this proof, even after a restart.
-	witnessed := rec.Cleanup || (q.Witness != nil && q.Witness(rec.To, rec.Wire(), time.Unix(0, int64(rec.TS*1e9))))
-	if witnessed {
+	if rec.Cleanup || q.witnessedIn(line, rec) {
 		q.settleDelivered(rec, line, report)
 		return
 	}
@@ -2016,193 +2397,7 @@ func (q *Queue) dispatchRecord(ctx context.Context, target Target, rec record, l
 	// above is its only way to a "delivered" close; everything below exists to put
 	// text into a pane, and for this record that is precisely what must not happen.
 	if rec.NoRepaste {
-		// Right after an unverified submit the composer may still show the text
-		// that was already sent: under load (31-36 on 2026-10-08) Claude wrote
-		// two health-watch messages to its transcript, yet the next pass read
-		// them as hanging 1.5s later and closed both as "not delivered". Until
-		// the screen has had time to settle, only the witness above may decide.
-		if rec.UnverifiedAt > 0 && q.Now().Sub(time.Unix(0, int64(rec.UnverifiedAt*1e9))) < screenSettleGrace {
-			line.block(rec.ID)
-			return
-		}
-		if reason := q.recoveryBlock(rec); !rec.ForceBusy && reason != "" {
-			q.remember(rec.path, rec.Message, reason, report)
-			// Unknown ownership cannot authorize keys. A readable exact/torn copy
-			// is already proof of non-delivery, so close it with a loud notice now.
-			seen := false
-			if pane, err := target.CaptureAnsi(ctx, rec.To); err == nil {
-				seen = true
-				settled := rec.Message
-				switch {
-				case bptmux.ExactPaste(pane, []string{rec.Wire()}):
-					settled.Reason = hangingPasteReason + "; recovery blocked: " + reason
-				case bptmux.DamagedPaste(pane, []string{rec.Wire()}):
-					settled.Reason = damagedPasteReason + "; recovery blocked: " + reason
-				default:
-					settled = Message{}
-				}
-				if settled.ID != "" {
-					if !q.settleUnrepasted(ctx, target, rec.path, settled, report) {
-						line.block(rec.ID)
-					}
-					return
-				}
-			}
-			if !q.settleUnrepasted(ctx, target, rec.path, rec.Message, report) {
-				if seen {
-					// The composer was read and holds no copy of this text: the
-					// record only waits for the witness. Ordinary records stay
-					// behind it; a force record may pass (lineState.waitingHead).
-					line.softBlock(rec.ID)
-				} else {
-					line.block(rec.ID)
-				}
-			}
-			return
-		}
-		// Before waiting the window out: is the text simply sitting in the
-		// composer, never submitted? The witness above already said it is not in
-		// the transcript, so if the box holds it EXACTLY then the delivery never
-		// completed and pressing Enter finishes it — no second paste, same
-		// message. Measured 2026-08-23: without this the paste hangs until a
-		// human presses Enter (probot-outreach did, on ig-kuanta) or until
-		// another message to the same target happens to resolve it.
-		// FORCED records are excluded, deliberately. The follower-force interlock
-		// (designed with ada, field-verified 2026-08-21) holds a second forced
-		// message while the first one still sits in the composer; finishing that
-		// first paste here would dissolve the state the interlock waits on. The
-		// case measured today was an ordinary record, so the fix is scoped to
-		// ordinary records — an interlock nobody has reported a problem with is
-		// not something to redesign as a side effect.
-		if submitted, err := q.finishHangingPaste(ctx, target, rec); err == nil && submitted {
-			if err := q.finish(rec.path, rec.Message, "delivered (hanging paste completed)"); err != nil && report != nil {
-				report(fmt.Sprintf("msgq: could not finish %s: %v", rec.ID, err))
-			}
-			return
-		} else if errors.Is(err, bptmux.ErrSubmitUnconfirmed) && rec.Reason != enterPendingReason {
-			// Our Enter went in but the screen has not caught up. The frames read
-			// right now still show the text, so judging them would close a
-			// message that is being submitted as "hanging" and tell its sender it
-			// failed. Restart the screen-settle grace from this Enter instead and
-			// let the witness decide.
-			message := rec.Message
-			message.Reason = enterPendingReason
-			message.UnverifiedAt = float64(q.Now().UnixNano()) / 1e9
-			q.update(rec.path, message, report)
-			if report != nil {
-				report(fmt.Sprintf("msgq: %s -> %s: Enter pressed on its hanging paste; waiting for the transcript witness", rec.ID, rec.To))
-			}
-			line.block(rec.ID)
-			return
-		} else if pane, err := target.CaptureAnsi(ctx, rec.To); err == nil && !rec.ForceBusy && holdsTorn(pane, rec.Wire()) {
-			// A TORN copy of our message is sitting in the box. This is the one
-			// state in which "never paste again" may be lifted: the witness has
-			// already said the text is not in the transcript, and the mutilated
-			// copy on screen is positive evidence that this delivery never
-			// completed — so a fresh paste cannot be a duplicate. Erase it and
-			// let the ordinary path send the message whole.
-			//
-			// The alternative is what happened on 2026-08-25: the record sat
-			// telling a human to press Enter, and Enter delivered 81 characters
-			// of a 716-character instruction.
-			clearReason := damagedPasteReason
-			if rec.TornClears < tornClearMax {
-				if cleared, clearErr := q.clearTornPaste(ctx, target, rec); clearErr == nil && cleared {
-					message := rec.Message
-					message.NoRepaste = false
-					message.TornClears++
-					message.Attempts = 0
-					message.Reason = tornClearedReason
-					q.update(rec.path, message, report)
-					if report != nil {
-						report(fmt.Sprintf("msgq: %s had a torn copy in the composer; cleared and will be resent (%d/%d)", rec.ID, message.TornClears, tornClearMax))
-					}
-					line.block(rec.ID)
-					return
-				} else if clearErr != nil {
-					clearReason += "; " + clearErr.Error()
-				}
-			}
-			// Could not erase it (busy pane, refusal, or the bound is spent):
-			// say plainly that Enter is the wrong key here.
-			q.remember(rec.path, rec.Message, clearReason, report)
-			// With the budget spent this record can never be delivered by bp, so
-			// it must be CLOSED rather than held. Held is what happened to
-			// q379943625: the bound was reached on 25 Aug and the record sat
-			// pending until 31 Aug, blocking its target's line, until a human
-			// happened to clear the composer. A record bp cannot finish belongs
-			// in the sender's hands, with the reason attached.
-			if rec.TornClears >= tornClearMax {
-				// The reason travels with the record: settleUnrepasted reads it to
-				// choose the closing status, and q.remember above only wrote it to
-				// disk.
-				spent := rec.Message
-				spent.Reason = clearReason
-				if q.settleUnrepasted(ctx, target, rec.path, spent, report) {
-					return
-				}
-			}
-			line.block(rec.ID)
-			return
-		} else if err == nil && !rec.ForceBusy && (stillHolds(pane, rec.Wire()) || (rec.Reason == enterPendingReason && bptmux.ClaudeChipFor(pane, rec.Wire()))) {
-			// bp could not finish it (a damaged box, a busy or asking pane, a
-			// forced record) but the text IS still sitting there — so the record
-			// must say what a PERSON should do. The old wording named the
-			// mechanism ("waiting for the transcript witness"), which is true and
-			// useless: the witness cannot settle a message that was never
-			// submitted, and probot-outreach found three of these by looking at
-			// panes rather than at bp (2026-08-23). A reason that suggests no
-			// action is the silent kind of stuck.
-			//
-			// A Claude chip counts here only after bp's own Enter on it was not
-			// taken (enterPendingReason): before that it is not known to be stuck.
-			//
-			// Forced records skip this too: their held composer is the interlock
-			// doing its job, and it has its own ceiling below (holdForce). Two
-			// tests caught me changing that path tonight; the interlock stays
-			// exactly as ada and I built it.
-			unsettled := rec.Message
-			reason := hangingPasteReason
-			if bptmux.DamagedPaste(pane, []string{rec.Wire()}) {
-				reason = damagedPasteReason
-			}
-			unsettled.Reason = reason
-			q.remember(rec.path, unsettled, reason, report)
-			if !q.settleUnrepasted(ctx, target, rec.path, unsettled, report) {
-				line.block(rec.ID)
-			}
-			return
-		}
-		// The text is NOT in the composer any more (it was submitted, cleared, or
-		// the TUI dropped it). Two consequences, both measured 2026-08-23 when a
-		// record like this held probot-outreach's queue for 200 seconds and its
-		// advice sent them to press Enter on an empty composer:
-		//
-		//  - The reason must stop saying "one Enter finishes it". Nothing is
-		//    there to finish; the record is only aging toward its close.
-		//  - It must stop blocking the LINE. Head-of-line exists so a later
-		//    message cannot overtake one that is about to be delivered — but this
-		//    record will never be pasted again, and the pane it guards is free.
-		//    Holding the queue behind it buys nothing and costs every message
-		//    after it. A forced record still holds, because its interlock is a
-		//    different promise (see holdForce).
-		// Only the two "text was hanging" wordings are replaced. A record that got
-		// here through exhausted attempts keeps ITS reason, because
-		// settleUnrepasted reads it to choose the closing status — overwriting it
-		// would report a proven failure as a probable delivery. (Caught by
-		// TestProvenFailureBacksOffAndStopsAtThreeAttempts, which is exactly the
-		// kind of thing a blanket assignment breaks quietly.)
-		if rec.Reason == unverifiedReason || rec.Reason == pasteNotVisibleReason || rec.Reason == hangingPasteReason || rec.Reason == enterPendingReason || strings.HasPrefix(rec.Reason, damagedPasteReason) {
-			q.remember(rec.path, rec.Message, unverifiedGoneReason, report)
-		}
-		if !q.settleUnrepasted(ctx, target, rec.path, rec.Message, report) && rec.ForceBusy {
-			line.block(rec.ID)
-			if rec.ForceBusy {
-				// A forced message whose paste could not be confirmed holds the line
-				// like any other, but with a ceiling: see forceReleased.
-				line.holdForce(rec.ID, rec.ForcedAt)
-			}
-		}
+		q.recoverUnit(ctx, target, q.unitOf(rec, line, report), line, report)
 		return
 	}
 	// From here on the pane is touched, so the pane belongs to this process alone:
@@ -2331,6 +2526,16 @@ func (q *Queue) dispatchRecord(ctx context.Context, target Target, rec record, l
 			return
 		}
 	}
+	// With combined delivery on, the records waiting right behind this one may
+	// go into the same prompt (batch.go). Everything above was decided for the
+	// head and holds for them too: same pane, same lock, same runtime and
+	// binding. Forced records never combine.
+	if !message.ForceBusy {
+		if members := q.collectBatch(rec, line, paneAnsi, intent.AttemptBinding, report); len(members) > 1 {
+			q.deliverBatch(ctx, target, members, intent.AttemptBinding, line, report)
+			return
+		}
+	}
 	if err := writePending(rec.path, intent); err != nil {
 		line.block(rec.ID)
 		if report != nil {
@@ -2350,115 +2555,7 @@ func (q *Queue) dispatchRecord(ctx context.Context, target Target, rec record, l
 		message.ForcedAt = float64(q.Now().UnixNano()) / 1e9
 	}
 	if err != nil {
-		line.block(rec.ID)
-		message.AttemptBinding = intent.AttemptBinding
-		if isOwnedComposerRepairStop(err) {
-			q.retryComposerClear(rec.path, message, err, report)
-			return
-		}
-		if errors.Is(err, bptmux.ErrNotAgent) || errors.Is(err, bptmux.ErrTyping) || errors.Is(err, bptmux.ErrBusy) || errors.Is(err, bptmux.ErrDialog) {
-			message.Reason = err.Error()
-			q.update(rec.path, message, report)
-		}
-		if errors.Is(err, bptmux.ErrNotAgent) {
-			// The target dropped to a shell: leave the message PENDING (never lose
-			// it, never type into the shell) and report the skip. A later pass
-			// delivers it if the target becomes an agent again.
-			if report != nil {
-				report(fmt.Sprintf("msgq: %s -> %s skipped: target not an agent", message.ID, message.To))
-			}
-			return
-		}
-		if errors.Is(err, bptmux.ErrTyping) {
-			if report != nil {
-				report(fmt.Sprintf("msgq: %s -> %s was not sent; composer clear stopped with the visible remainder recorded: %v", message.ID, message.To, err))
-			}
-			return
-		}
-		if errors.Is(err, bptmux.ErrBusy) {
-			// The pane started a turn between the capture above and the paste.
-			// Nothing was injected — this is the ordinary busy wait, recorded under
-			// the same reason the capture would have given.
-			reason := bptmux.BlockedByBusyPane
-			if strings.Contains(err.Error(), "composer clear stopped") {
-				reason = err.Error()
-			}
-			q.remember(rec.path, message, reason, report)
-			return
-		}
-		if errors.Is(err, bptmux.ErrUsageLimited) {
-			q.waitForUsageLimit(rec.path, message, err.Error(), report)
-			return
-		}
-		if errors.Is(err, bptmux.ErrNotReady) {
-			// PROVEN non-delivery (expired login, foreign composer): the message
-			// stays PENDING, but not unconditionally and not forever.
-			q.retryLater(rec.path, message, err, report)
-			return
-		}
-		if errors.Is(err, bptmux.ErrUnverified) {
-			// The frame at the moment of failure, into the log. This class has
-			// resisted reproduction: probot-outreach sees it on roughly half of
-			// every seven-pane batch, while 25 controlled deliveries here (long,
-			// short, concurrent up to seven, busy, queued) all succeeded — the
-			// difference lives in their long-running, high-context panes and
-			// cannot be staged cheaply. So instead of reproducing it, bp records
-			// what the screen looked like when it happened; the next real
-			// occurrence carries its own evidence.
-			if report != nil {
-				if pane, capErr := target.Capture(ctx, rec.To); capErr == nil {
-					report(fmt.Sprintf("msgq: %s -> %s UNVERIFIED (%v); final screen rows:\n%s",
-						message.ID, message.To, err, paneTail(pane, unverifiedSnapshotRows)))
-				}
-			}
-			// Injected and submitted, but nothing confirmed it either way. Closing
-			// the record here — the old behavior — is honest only when nobody could
-			// ever settle it: if the text never landed the message is silently LOST,
-			// and if it did land the transcript witness would have closed the record
-			// by itself. So whenever the witness could recognise this text, the
-			// record is KEPT OPEN and marked never-paste-again: no copy can come out
-			// of it, and the only remaining source of truth gets its chance.
-			//
-			// It also counts as a DELIVERY for this pass: something went into that
-			// composer, and nothing else may follow it until a later pass has seen
-			// the composer clear.
-			line.delivered = message.ID
-			if q.CanWitness != nil && q.CanWitness(message.Wire()) {
-				message.NoRepaste, message.Reason, message.NextTry = true, unverifiedReasonFor(err), 0
-				message.UnverifiedAt = float64(q.Now().UnixNano()) / 1e9
-				q.update(rec.path, message, report)
-				if report != nil {
-					report(fmt.Sprintf("delivery UNVERIFIED: %s -> %s; it will not be pasted again; waiting for the transcript witness", message.ID, message.To))
-				}
-				return
-			}
-			// Short commands cannot be found by the transcript witness. Never close
-			// them as delivered without a witness. An exact idle composer gets the
-			// same guarded one-Enter recovery as a witnessable hanging paste.
-			message.NoRepaste = true
-			message.Reason = shortUnverifiedReason
-			shortRec := rec
-			shortRec.Message = message
-			if submitted, submitErr := q.finishHangingPaste(ctx, target, shortRec); submitErr == nil && submitted {
-				if err := q.finish(rec.path, message, "delivered (hanging paste completed)"); err != nil && report != nil {
-					report(fmt.Sprintf("msgq: could not finish %s: %v", message.ID, err))
-				}
-				return
-			}
-			if pane, capErr := target.CaptureAnsi(ctx, rec.To); capErr == nil {
-				switch {
-				case bptmux.ExactPaste(pane, []string{message.Wire()}):
-					message.Reason = hangingPasteReason
-				case bptmux.DamagedPaste(pane, []string{message.Wire()}):
-					message.Reason = damagedPasteReason
-				}
-			}
-			q.settleUnrepasted(ctx, target, rec.path, message, report)
-			return
-		}
-		if report != nil {
-			report(fmt.Sprintf("msgq: could not send %s: %v", message.ID, err))
-		}
+		q.sendFailed(ctx, target, rec, message, intent.AttemptBinding, err, line, report)
 		return
 	}
 	// Delivered. The line is closed for the rest of this pass even though this
@@ -2474,6 +2571,122 @@ func (q *Queue) dispatchRecord(ctx context.Context, target Target, rec record, l
 	}
 	if report != nil {
 		report(fmt.Sprintf("delivered: %s -> %s", message.ID, message.To))
+	}
+}
+
+// sendFailed is what a delivery does with a send error: the single record's
+// rules, shared with a combined paste that was proven not to have gone in (its
+// head takes this road; see deliverBatch). message is the record as it stood
+// before its send intent was written.
+func (q *Queue) sendFailed(ctx context.Context, target Target, rec record, message Message, binding string, err error, line *lineState, report func(string)) {
+	line.block(rec.ID)
+	message.AttemptBinding = binding
+	if isOwnedComposerRepairStop(err) {
+		q.retryComposerClear(rec.path, message, err, report)
+		return
+	}
+	if errors.Is(err, bptmux.ErrNotAgent) || errors.Is(err, bptmux.ErrTyping) || errors.Is(err, bptmux.ErrBusy) || errors.Is(err, bptmux.ErrDialog) {
+		message.Reason = err.Error()
+		q.update(rec.path, message, report)
+	}
+	if errors.Is(err, bptmux.ErrNotAgent) {
+		// The target dropped to a shell: leave the message PENDING (never lose
+		// it, never type into the shell) and report the skip. A later pass
+		// delivers it if the target becomes an agent again.
+		if report != nil {
+			report(fmt.Sprintf("msgq: %s -> %s skipped: target not an agent", message.ID, message.To))
+		}
+		return
+	}
+	if errors.Is(err, bptmux.ErrTyping) {
+		if report != nil {
+			report(fmt.Sprintf("msgq: %s -> %s was not sent; composer clear stopped with the visible remainder recorded: %v", message.ID, message.To, err))
+		}
+		return
+	}
+	if errors.Is(err, bptmux.ErrBusy) {
+		// The pane started a turn between the capture above and the paste.
+		// Nothing was injected — this is the ordinary busy wait, recorded under
+		// the same reason the capture would have given.
+		reason := bptmux.BlockedByBusyPane
+		if strings.Contains(err.Error(), "composer clear stopped") {
+			reason = err.Error()
+		}
+		q.remember(rec.path, message, reason, report)
+		return
+	}
+	if errors.Is(err, bptmux.ErrUsageLimited) {
+		q.waitForUsageLimit(rec.path, message, err.Error(), report)
+		return
+	}
+	if errors.Is(err, bptmux.ErrNotReady) {
+		// PROVEN non-delivery (expired login, foreign composer): the message
+		// stays PENDING, but not unconditionally and not forever.
+		q.retryLater(rec.path, message, err, report)
+		return
+	}
+	if errors.Is(err, bptmux.ErrUnverified) {
+		// The frame at the moment of failure, into the log. This class has
+		// resisted reproduction: probot-outreach sees it on roughly half of
+		// every seven-pane batch, while 25 controlled deliveries here (long,
+		// short, concurrent up to seven, busy, queued) all succeeded — the
+		// difference lives in their long-running, high-context panes and
+		// cannot be staged cheaply. So instead of reproducing it, bp records
+		// what the screen looked like when it happened; the next real
+		// occurrence carries its own evidence.
+		if report != nil {
+			if pane, capErr := target.Capture(ctx, rec.To); capErr == nil {
+				report(fmt.Sprintf("msgq: %s -> %s UNVERIFIED (%v); final screen rows:\n%s",
+					message.ID, message.To, err, paneTail(pane, unverifiedSnapshotRows)))
+			}
+		}
+		// Injected and submitted, but nothing confirmed it either way. Closing
+		// the record here — the old behavior — is honest only when nobody could
+		// ever settle it: if the text never landed the message is silently LOST,
+		// and if it did land the transcript witness would have closed the record
+		// by itself. So whenever the witness could recognise this text, the
+		// record is KEPT OPEN and marked never-paste-again: no copy can come out
+		// of it, and the only remaining source of truth gets its chance.
+		//
+		// It also counts as a DELIVERY for this pass: something went into that
+		// composer, and nothing else may follow it until a later pass has seen
+		// the composer clear.
+		line.delivered = message.ID
+		if q.CanWitness != nil && q.CanWitness(message.Wire()) {
+			message.NoRepaste, message.Reason, message.NextTry = true, unverifiedReasonFor(err), 0
+			message.UnverifiedAt = float64(q.Now().UnixNano()) / 1e9
+			q.update(rec.path, message, report)
+			if report != nil {
+				report(fmt.Sprintf("delivery UNVERIFIED: %s -> %s; it will not be pasted again; waiting for the transcript witness", message.ID, message.To))
+			}
+			return
+		}
+		// Short commands cannot be found by the transcript witness. Never close
+		// them as delivered without a witness. An exact idle composer gets the
+		// same guarded one-Enter recovery as a witnessable hanging paste.
+		message.NoRepaste = true
+		message.Reason = shortUnverifiedReason
+		shortRec := rec
+		shortRec.Message = message
+		if submitted, submitErr := q.finishHangingPaste(ctx, target, shortRec); submitErr == nil && submitted {
+			if err := q.finish(rec.path, message, "delivered (hanging paste completed)"); err != nil && report != nil {
+				report(fmt.Sprintf("msgq: could not finish %s: %v", message.ID, err))
+			}
+			return
+		}
+		if pane, capErr := target.CaptureAnsi(ctx, rec.To); capErr == nil {
+			switch {
+			case bptmux.ExactPaste(pane, []string{message.Wire()}):
+				message.Reason = hangingPasteReason
+			case bptmux.DamagedPaste(pane, []string{message.Wire()}):
+				message.Reason = damagedPasteReason
+			}
+		}
+		q.settleUnrepasted(ctx, target, rec.path, message, report)
+		return
+	}
+	if report != nil {
+		report(fmt.Sprintf("msgq: could not send %s: %v", message.ID, err))
 	}
 }
 

@@ -75,6 +75,7 @@ func New(logger *log.Logger, cfg config.Config) *Service {
 	// landed some other way (hand-delivered, or submitted out of a composer where
 	// it had been hanging) is pasted a second time.
 	queue.Witness = book.DeliveryWitness(cfg.Agentbooks, bptmux.ClaudeProjectsRoot())
+	queue.WitnessAll = book.DeliveryWitnessAll(cfg.Agentbooks, bptmux.ClaudeProjectsRoot())
 	// And the other half of the same question: whether a given text is one the
 	// witness could ever recognise. The queue holds an unconfirmed delivery open
 	// for the transcript only when the answer is yes — otherwise nothing would
@@ -87,6 +88,12 @@ func New(logger *log.Logger, cfg config.Config) *Service {
 	queue.TurnOpen = book.TurnOpenProbe(cfg.Agentbooks, bptmux.ClaudeProjectsRoot())
 	queue.RuntimeBlock = book.RuntimeBlockProbe(cfg.Agentbooks)
 	queue.Binding = book.DeliveryBindingProbe(cfg.Agentbooks)
+	// Combined delivery (off unless the config turns it on) and the agents it
+	// may reach.
+	queue.Batch = msgq.BatchConfig{Enabled: cfg.Delivery.Batch, MaxMessages: cfg.Delivery.BatchMaxMessages, MaxBytes: cfg.Delivery.BatchMaxBytes, Targets: cfg.Delivery.BatchTargets}
+	queue.CanBatch = book.CanBatch
+	// A delivery pass slower than this is reported once per slowPassEvery.
+	queue.SlowPass = time.Minute
 	// A spread announcement whose target went cold while it waited for its slot
 	// goes to the offline spool instead of waking the agent.
 	if cfg.StateDir != "" {
@@ -118,6 +125,17 @@ func New(logger *log.Logger, cfg config.Config) *Service {
 func (s *Service) Run(ctx context.Context) {
 	if err := buildinfo.Record(filepath.Join(s.config.StateDir, "daemon-runtime.json")); err != nil {
 		s.log.Printf("record daemon identity: %v", err)
+	}
+	// Before the first pass: a CLI with combined delivery on waits for this
+	// marker, and this daemon starts combined pastes only while the binary it
+	// runs is still the one on disk (msgq/batchcap.go).
+	if err := s.queue.WriteBatchMarker(); err != nil {
+		s.log.Printf("msgq: combined-delivery marker not written; combined pastes stay off: %v", err)
+		s.queue.BatchGate = func() string { return "the daemon could not write its combined-delivery marker" }
+	} else if executable, err := os.Executable(); err == nil {
+		s.queue.BatchGate = s.queue.DaemonBatchCheck(executable)
+	} else {
+		s.queue.BatchGate = func() string { return "cannot identify the bp executable: " + err.Error() }
 	}
 	if executable, err := os.Executable(); err == nil {
 		if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {

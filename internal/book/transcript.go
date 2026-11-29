@@ -73,23 +73,38 @@ func TranscriptDelivered(projectsRoot, folder, agent, text string, since time.Ti
 
 // deliveredIn is the Claude transcript scan, separate from session resolution.
 func deliveredIn(path, text string, since time.Time) bool {
-	probes, ok := transcriptProbes(text)
-	if !ok {
-		return false
+	return deliveredAllIn(path, []string{text}, since)[0]
+}
+
+// deliveredAllIn is deliveredIn for several texts in one read of the
+// transcript's tail: found[i] answers for texts[i], exactly as deliveredIn
+// would.
+func deliveredAllIn(path string, texts []string, since time.Time) []bool {
+	found := make([]bool, len(texts))
+	probes := make([][][]byte, len(texts))
+	wanted := 0
+	for i, text := range texts {
+		if p, ok := transcriptProbes(text); ok {
+			probes[i] = p
+			wanted++
+		}
+	}
+	if wanted == 0 {
+		return found
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return found
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return false
+		return found
 	}
 	partial := info.Size() > TranscriptTailBytes
 	if partial {
 		if _, err := file.Seek(info.Size()-TranscriptTailBytes, io.SeekStart); err != nil {
-			return false
+			return found
 		}
 	}
 	scanner := bufio.NewScanner(file)
@@ -98,16 +113,20 @@ func deliveredIn(path, text string, since time.Time) bool {
 		scanner.Scan() // discard the partial line the offset landed in
 	}
 	cutoff := since.Add(-transcriptClockSkew)
-	for scanner.Scan() {
+	left := wanted
+	for left > 0 && scanner.Scan() {
 		line := scanner.Bytes()
-		if !containsAny(line, probes) {
-			continue
-		}
-		if recordedAfter(line, cutoff) {
-			return true
+		for i, p := range probes {
+			if found[i] || p == nil || !containsAny(line, p) {
+				continue
+			}
+			if recordedAfter(line, cutoff) {
+				found[i] = true
+				left--
+			}
 		}
 	}
-	return false
+	return found
 }
 
 // containsAny reports whether the line holds ANY of the needles. The variants
@@ -355,6 +374,35 @@ func TranscriptExists(agentbooks []string, projectsRoot string) func(string) boo
 		state := RuntimeFor(ctx, bptmux.New(), fleet, agent)
 		return state.Activity != nil && state.Activity.Binding != "" && state.Path != ""
 
+	}
+}
+
+// DeliveryWitnessAll is DeliveryWitness for several texts to one target:
+// one fleet and runtime resolution and, for a Claude target, one read of the
+// transcript's tail for all of them. Other runtimes answer per text as
+// DeliveryWitness does.
+func DeliveryWitnessAll(agentbooks []string, projectsRoot string) func(string, []string, time.Time) []bool {
+	return func(to string, texts []string, since time.Time) []bool {
+		found := make([]bool, len(texts))
+		fleet, err := LoadFleet(Paths(agentbooks))
+		if err != nil {
+			return found
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		state := RuntimeFor(ctx, bptmux.New(), fleet, to)
+		if state.Activity == nil || state.Activity.Binding == "" || state.Path == "" {
+			return found
+		}
+		switch {
+		case strings.HasPrefix(state.Runtime, "codex"):
+			for i, text := range texts {
+				found[i] = codexDeliveredIn(state.Path, text, since)
+			}
+		case state.Runtime == "claude":
+			found = deliveredAllIn(state.Path, texts, since)
+		}
+		return found
 	}
 }
 

@@ -384,6 +384,78 @@ announce:
 negative value is a configuration error. `bp announce --rate N` overrides the
 rate for one announcement.
 
+## Combined delivery
+
+When a Claude agent frees up, its waiting plain local messages can go in as
+one prompt instead of one per dispatch pass. Off by default; with it off,
+delivery is unchanged:
+
+```yaml
+delivery:
+  batch: false
+  batchMaxMessages: 10   # members per prompt, head included
+  batchMaxBytes: 12000   # combined text, header and separators included
+  batchTargets: []       # exact agent names; empty or absent means every agent
+```
+
+`0` (or an absent key) means the default shown; a negative value is a
+configuration error, and so is an empty or space-padded name in
+`batchTargets`. The daemon reads the setting at start. What may join, what
+always goes alone and how each message keeps its own record are in
+[message delivery](message-delivery.md#combined-delivery).
+
+Add the `delivery` key to `config.yaml` only after every bp binary on the
+host is replaced, and remove it before a downgrade: an older bp reads YAML
+strictly and refuses to start on a key it does not know (`bp setup` writes it
+commented out). A `config.json` is read tolerantly, so an older bp ignores the
+key there.
+
+Release rule: replace every bp binary on the host together (the daemon's, any
+other copy on `PATH`, a separately run P2P node) and restart the daemon before
+turning `delivery.batch` on. Before a downgrade, turn it off and wait until
+`bp q` shows no pending record naming a batch, then install the older binary.
+bp guards what it can see:
+
+- The daemon writes `.batch-capable.json` (its pid, process start time and
+  start time) into the queue directory when it starts. A CLI pass starts a
+  combined paste only while that daemon is still running; otherwise it
+  delivers one message per paste.
+- The daemon starts combined pastes only while the executable it was started
+  from is unchanged on disk; after an upgrade or downgrade of that file it
+  delivers one message per paste until it is restarted.
+- Every queue record and `messages.jsonl` line a current bp writes carries
+  `"fmt": 1`; an older bp writes them without it. With batching on, each
+  dispatch pass looks for such writes made after the daemon started (pending
+  records by modification time, the last 64 KiB of the message log by finish
+  time). The latest one goes into `.older-writer.json`, and no process starts
+  a combined paste until an hour after it. This is how a second, older binary
+  elsewhere on the host is noticed, but only after its first write.
+- Each refusal is logged once, with its reason.
+
+What happens with mixed versions (each case is covered by a test that runs
+the older decoding and recovery against the real composer classifier):
+
+- Older binary, combined paste still in the composer: it does not know the
+  `batch` field and sees the head as one unverified message and the other
+  members as ordinary pending ones. It does not clear the box (the text is
+  more than its own message) and does not resend while the box is full, so
+  the head waits pending and the members wait behind it. If its lenient
+  wide-character check takes the box for the head's own text, it presses
+  Enter once and the whole prompt is submitted; its witness then closes the
+  other members delivered. A chip is someone else's text to it.
+- Older binary, box empty: it delivers each member alone unless its witness
+  finds it first. Worst case: a member is delivered twice, with an ordinary
+  record saying so. Nothing is lost or stranded, and no record claims a
+  delivery that did not happen.
+- Older binary rewrote a member record, then a current one runs again: that
+  member has lost the `batch` field, so the combined paste no longer matches
+  its records and the current bp presses no key on it (see message delivery).
+- Current CLI, older daemon: the CLI finds no live marker and delivers one
+  message per paste.
+- Current daemon, older CLI installed after the daemon started: the daemon
+  sees its executable change, or the older CLI's first write, and stops
+  starting combined pastes.
+
 ## Other available settings
 
 | Key | Purpose |

@@ -666,3 +666,56 @@ func TestAccountCLIPreferredYield(t *testing.T) {
 		t.Fatal("dry run changed the live login")
 	}
 }
+
+func TestAccountCLIAutoPause(t *testing.T) {
+	e := newAccountEnv(t)
+	a := e.app(0)
+	a.config.ClaudeAccounts.AutoSwitch = true
+	e.login(1)
+	if out, code := e.run(a, "add"); code != 0 {
+		t.Fatal(out)
+	}
+	e.login(2)
+	if out, code := e.run(a, "add"); code != 0 {
+		t.Fatal(out)
+	}
+	e.api.set(1, 10, 10)
+	e.api.set(2, 95, 50)
+	if out, code := e.run(a, "list", "--refresh"); code != 0 {
+		t.Fatal(out)
+	}
+
+	for _, bad := range [][]string{{"auto", "pause"}, {"auto", "pause", "8d"}, {"auto", "pause", "soon"}, {"auto", "resume", "now"}} {
+		if out, code := e.run(a, bad...); code != 1 {
+			t.Fatalf("%v accepted: %s", bad, out)
+		}
+	}
+	out, code := e.run(a, "auto", "pause", "2h", "--reason", "trying slot 2")
+	if code != 0 || !strings.Contains(out, "auto switching paused until") || !strings.Contains(out, "a dead active login still switches") || strings.Contains(out, "note:") {
+		t.Fatalf("pause: %d %s", code, out)
+	}
+	out, code = e.run(a, "status")
+	if code != 0 || !strings.Contains(out, "auto switching PAUSED until") || !strings.Contains(out, "trying slot 2") {
+		t.Fatalf("status: %s", out)
+	}
+	out, code = e.run(a, "auto", "--once")
+	if code != accountAutoNothing || !strings.Contains(out, "nothing to do: auto switching paused until") || !e.liveAccessIs(2) {
+		t.Fatalf("paused auto --once: %d %s", code, out)
+	}
+	out, code = e.run(a, "auto", "resume")
+	if code != 0 || !strings.Contains(out, "auto switching resumed") {
+		t.Fatalf("resume: %s", out)
+	}
+	out, code = e.run(a, "auto", "resume")
+	if code != 0 || !strings.Contains(out, "was not paused") {
+		t.Fatalf("second resume: %s", out)
+	}
+	out, code = e.run(a, "auto", "--once")
+	if code != 0 || !e.liveAccessIs(1) {
+		t.Fatalf("auto --once after resume: %d %s", code, out)
+	}
+	out, _ = e.run(a, "status")
+	if strings.Contains(out, "PAUSED") {
+		t.Fatalf("status still paused: %s", out)
+	}
+}

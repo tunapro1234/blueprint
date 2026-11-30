@@ -174,6 +174,14 @@ runs the same decision by hand; it exits 0 after a switch, 2 when nothing is to
 be done, 3 when no account is viable and 1 on error. The job and the command
 are not available on macOS.
 
+`bp account auto pause DURATION [--reason TEXT]` stops usage-based switching
+for a while without touching the config, for example to stay on one account:
+`30m`, `2h`, `1h30m` or `2d`, at most `7d`. The daemon and `bp account auto`
+both respect it; a new pause replaces the old one, `bp account auto resume`
+ends it early, and it ends by itself at its end time. A dead active login (see
+below) still switches during a pause. `bp account status` shows the pause and
+its end time, and the daemon logs it once when it starts and once when it ends.
+
 `limits` lowers the thresholds for single accounts: an account with `40` counts
 as used up at 40% of its 5h or 7d window (an entry caps both windows, below
 `threshold` and `weeklyThreshold` alike), so switching (manual `best` and

@@ -296,3 +296,21 @@ func TestClaudeAccountPolicyCarriesPreferredYield(t *testing.T) {
 		t.Fatalf("keepalive options %+v", k)
 	}
 }
+
+// A pause is logged when it starts (or gets a new end) and when it ends, not
+// on every pass in between; a dead-login pass in the middle says nothing.
+func TestClaudeAccountAutoLogsPauseOnce(t *testing.T) {
+	var buf bytes.Buffer
+	c := &claudeAccountAuto{log: log.New(&buf, "", 0)}
+	until := time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)
+	c.notePause(claudeacct.Decision{Action: claudeacct.AutoNone, PausedUntil: until})
+	c.notePause(claudeacct.Decision{Action: claudeacct.AutoNone, PausedUntil: until})
+	c.notePause(claudeacct.Decision{Action: claudeacct.AutoSwitch, DeadReason: "cleared"})
+	c.notePause(claudeacct.Decision{Action: claudeacct.AutoNone, PausedUntil: until.Add(time.Hour)})
+	c.notePause(claudeacct.Decision{Action: claudeacct.AutoNone})
+	c.notePause(claudeacct.Decision{Action: claudeacct.AutoNone})
+	got := buf.String()
+	if strings.Count(got, "auto switching paused until") != 2 || strings.Count(got, "auto switching resumed") != 1 {
+		t.Fatalf("log:\n%s", got)
+	}
+}

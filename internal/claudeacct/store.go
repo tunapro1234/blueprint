@@ -120,6 +120,9 @@ type AutoState struct {
 	// DeadNoticesSince is when death notices started on this store; slots
 	// already dead then are recorded without a notice.
 	DeadNoticesSince time.Time `json:"deadNoticesSince,omitzero"`
+	// Pause, while active, stops usage-based auto switching (bp account
+	// auto pause). A dead active login still switches.
+	Pause *AutoPause `json:"pause,omitempty"`
 }
 
 // Store is <stateDir>/claude-accounts.

@@ -30,6 +30,7 @@ const accountUsage = `usage:
   bp account disable N | bp account enable N
   bp account role N normal|backup|preferred | bp account priority N P
   bp account auto [--once] [--dry-run] [--threshold P] [--weekly-threshold P] [--json]
+  bp account auto pause DURATION [--reason TEXT] | bp account auto resume
   bp account keepalive [--once] [--dry-run] [--scope all|weekly-active] [--weekly|--no-weekly] [--model M] [--json]
   bp account bind <agent> N|email|alias|default
   bp account unbind <agent>
@@ -64,6 +65,12 @@ counts as used up when its five-hour usage reaches claudeAccounts.threshold or
 its seven-day usage reaches claudeAccounts.weeklyThreshold (the threshold when
 unset), each lowered by the account's own limit; --threshold and
 --weekly-threshold override them for one run.
+
+bp account auto pause DURATION stops usage-based auto switching for that long
+(30m, 2h, 1h30m, 2d; at most 7d), for the daemon and for bp account auto
+alike; a new pause replaces the old one and bp account auto resume ends it
+early. A dead active login still switches during a pause. bp account status
+shows the pause.
 
 A preferred account is used by auto switching first whenever one has room,
 even while the active account still has room, and auto switching returns to
@@ -342,6 +349,9 @@ func (a *app) accountStatus(m *claudeacct.Manager, args []string) error {
 		yield = fmt.Sprintf(", preferred accounts yield to a seven-day reset within %dh", cfg.PreferredYieldHours)
 	}
 	fmt.Fprintf(a.out, "auto switch: %s (%s, cooldown %dm, poll every %dm, prefer %s%s)\n", mode, threshold, cfg.CooldownMinutes, cfg.PollMinutes, prefer, yield)
+	if line := claudeacct.PauseLine(state, time.Now()); line != "" {
+		fmt.Fprintln(a.out, line)
+	}
 	if len(cfg.Limits) > 0 {
 		keys := make([]string, 0, len(cfg.Limits))
 		for key := range cfg.Limits {
@@ -521,6 +531,26 @@ func (a *app) accountSetDisabled(m *claudeacct.Manager, disabled bool, args []st
 }
 
 func (a *app) accountAuto(m *claudeacct.Manager, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "pause":
+			return a.accountAutoPause(m, args[1:])
+		case "resume":
+			if len(args) > 1 {
+				return errors.New(accountUsage)
+			}
+			ended, err := m.ResumeAuto(a.ctx)
+			if err != nil {
+				return err
+			}
+			if ended == nil {
+				fmt.Fprintln(a.out, "auto switching was not paused")
+				return nil
+			}
+			fmt.Fprintf(a.out, "auto switching resumed (the pause would have lasted until %s)\n", ended.Until.Local().Format("2006-01-02 15:04"))
+			return nil
+		}
+	}
 	flags, positional, err := accountFlags(args, map[string]bool{"--threshold": true, "--weekly-threshold": true}, map[string]bool{"--once": true, "--dry-run": true, "--json": true})
 	if err != nil {
 		return err
@@ -602,6 +632,29 @@ func (a *app) accountAuto(m *claudeacct.Manager, args []string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (a *app) accountAutoPause(m *claudeacct.Manager, args []string) error {
+	flags, positional, err := accountFlags(args, map[string]bool{"--reason": true}, nil)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 {
+		return errors.New(accountUsage)
+	}
+	d, err := claudeacct.ParsePauseDuration(positional[0])
+	if err != nil {
+		return err
+	}
+	pause, err := m.PauseAuto(a.ctx, d, flags["--reason"])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "auto switching paused until %s; a dead active login still switches; bp account auto resume ends the pause\n", pause.Until.Local().Format("2006-01-02 15:04"))
+	if !a.config.ClaudeAccounts.AutoSwitch {
+		fmt.Fprintln(a.out, "note: claudeAccounts.autoSwitch is off, so the daemon does not switch anyway")
+	}
+	return nil
 }
 
 func (a *app) printAutoResult(result claudeacct.AutoResult, dryRun bool) {

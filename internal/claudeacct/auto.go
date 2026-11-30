@@ -209,6 +209,9 @@ type Decision struct {
 	// decision then ignores thresholds and the cooldown (see
 	// decideDeadActive).
 	DeadReason string `json:"deadReason,omitempty"`
+	// PausedUntil is set when an active pause held back this decision (see
+	// Manager.PauseAuto); the reason then says what would have happened.
+	PausedUntil time.Time `json:"pausedUntil,omitzero"`
 	// candidates, when set, are the switch targets best first; otherwise
 	// candidatesFor ranks them by the policy.
 	candidates []int
@@ -565,6 +568,15 @@ func (m *Manager) AutoOnce(ctx context.Context, opts AutoOptions) (AutoResult, e
 		result.Decision = decideDeadActive(accounts, active, dead, state, opts.Policy, now)
 	} else {
 		result.Decision = Decide(accounts, active, state, opts.Policy, now)
+		if state.Pause.Active(now) {
+			held := result.Decision
+			result.Decision = Decision{Action: AutoNone, From: held.From, ActiveMax: held.ActiveMax, ActiveLimit: held.ActiveLimit,
+				ActiveWindow: held.ActiveWindow, PausedUntil: state.Pause.Until}
+			result.Decision.Reason = "auto switching paused until " + state.Pause.Until.Local().Format("2006-01-02 15:04")
+			if held.Action != AutoNone {
+				result.Decision.Reason += "; otherwise: " + held.Reason
+			}
+		}
 	}
 	if result.Decision.Action != AutoSwitch || opts.DryRun {
 		return result, nil

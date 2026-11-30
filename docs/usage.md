@@ -774,6 +774,7 @@ bp account add --alias work    # store the current Claude login as a slot
 bp account list                # slots, token status and 5h/7d usage
 bp account switch work         # install another slot as the live login
 bp account auto --once         # switch only if the active account is near its limit
+bp account auto pause 2h       # no usage-based switching for two hours; resume ends it early
 bp account keepalive           # the staggered five-hour window plan; --once pings due accounts
 bp account keepalive --scope weekly-active --weekly --once --dry-run  # preview, no ping
 ```

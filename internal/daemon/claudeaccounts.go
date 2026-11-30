@@ -57,6 +57,9 @@ type claudeAccountAuto struct {
 
 	exhaustedAt time.Time
 	deadAt      time.Time
+	// pausedUntil is the end of the auto-switch pause the log last
+	// announced, so a pause is logged when it starts and when it ends.
+	pausedUntil time.Time
 	// switchedAway is the dead-login switch of this pass (from slot ->
 	// to slot), for the death notice that follows it.
 	switchedAway map[int]claudeacct.Slot
@@ -230,6 +233,7 @@ func (c *claudeAccountAuto) switchPass(ctx context.Context) error {
 	}
 	c.lastError = ""
 	d := result.Decision
+	c.notePause(d)
 	switch d.Action {
 	case claudeacct.AutoSwitch:
 		c.exhaustedAt, c.deadAt = time.Time{}, time.Time{}
@@ -266,6 +270,19 @@ func (c *claudeAccountAuto) switchPass(ctx context.Context) error {
 		c.exhaustedAt = time.Time{}
 	}
 	return nil
+}
+
+// notePause logs a pause of auto switching once when the daemon first sees
+// it (or a new end time) and once when switching is back.
+func (c *claudeAccountAuto) notePause(d claudeacct.Decision) {
+	switch {
+	case !d.PausedUntil.IsZero() && !d.PausedUntil.Equal(c.pausedUntil):
+		c.log.Printf("%s: auto switching paused until %s (bp account auto pause); a dead active login still switches", claudeAccountJob, d.PausedUntil.Local().Format("2006-01-02 15:04"))
+		c.pausedUntil = d.PausedUntil
+	case d.PausedUntil.IsZero() && d.DeadReason == "" && !c.pausedUntil.IsZero():
+		c.log.Printf("%s: auto switching resumed", claudeAccountJob)
+		c.pausedUntil = time.Time{}
+	}
 }
 
 // switchMessage is the log line and notification of an auto switch. Its shape

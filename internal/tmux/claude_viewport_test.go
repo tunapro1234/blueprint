@@ -18,6 +18,9 @@ type claudeViewportTerminal struct {
 	clears             int
 	usageLimited       bool
 	limitAfterEnter    bool
+	// marker draws a clipped view the way Claude Code 2.1.33x does: "↑ N
+	// more" on the top border and no ❯ on the first visible row.
+	marker bool
 }
 
 func (tt *claudeViewportTerminal) pane() string {
@@ -33,21 +36,26 @@ func (tt *claudeViewportTerminal) pane() string {
 		return pane
 	}
 	rows := composerRows(tt.composer, composerContentWidth(tt.width))
+	hidden := 0
 	if len(rows) > tt.visibleRows {
 		// Claude anchors the cursor at the end after a paste. Once the buffer
 		// shrinks to fit, displaying all rows naturally anchors the view at top.
-		rows = rows[len(rows)-tt.visibleRows:]
+		hidden = len(rows) - tt.visibleRows
+		rows = rows[hidden:]
 	}
 	rendered := make([]string, len(rows))
 	for i, row := range rows {
 		row = strings.TrimSuffix(row, "\n")
-		if i == 0 {
+		if i == 0 && !(tt.marker && hidden > 0) {
 			rendered[i] = "❯ " + row
 		} else {
 			rendered[i] = "  " + row
 		}
 	}
 	pane := claudePane(rendered...)
+	if tt.marker && hidden > 0 {
+		pane = strings.Replace(pane, boxBorderTop, markedBorder("↑", hidden), 1)
+	}
 	if !tt.usageLimited {
 		return pane
 	}

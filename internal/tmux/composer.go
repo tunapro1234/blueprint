@@ -130,7 +130,53 @@ const composerBoxScrollRows = 30
 //     tail-only rendering was observed; the other TUI readers need their own
 //     captured evidence before their behavior changes.
 func composerBoxScrolled(pane, box string, top int) bool {
-	return top <= 1 || composerBoxRows(box) >= composerBoxScrollRows || codexComposerViewportFillsPane(pane, top)
+	return top <= 1 || composerBoxRows(box) >= composerBoxScrollRows || codexComposerViewportFillsPane(pane, top) || claudeBoxMarked(pane, top, box)
+}
+
+// claudeScrollMark is the marker Claude Code draws on a composer border when
+// rows of the composer are out of view: "↑ 7 more" for rows hidden above,
+// "↓ 3 more" for rows hidden below.
+//
+// Measured 2026-11-30 on Claude Code 2.1.332 in a 79x18 pane: a 712-character
+// paste showed its last 4 of 11 rows under a top border reading
+// "─── ↑ 7 more ───…", and the first visible row was a plain continuation row
+// WITHOUT the ❯ marker. Earlier versions put ❯ on the first visible row, and
+// the box reader required it, so the box went unread; the submit check then
+// took a ❯ line from the transcript above for the composer, called our own
+// paste "other text: paste never entered", queued the message as undelivered
+// and left it in the box, where every later pass refused the pane as foreign.
+var claudeScrollMark = regexp.MustCompile(`([↑↓])\s*[0-9]+\s+more\b`)
+
+// claudeBorderMarks reports the scroll markers on one border row.
+func claudeBorderMarks(line string) (above, below bool) {
+	for _, m := range claudeScrollMark.FindAllStringSubmatch(ansiSeq.ReplaceAllString(line, ""), -1) {
+		if m[1] == "↑" {
+			above = true
+		} else {
+			below = true
+		}
+	}
+	return above, below
+}
+
+// claudeBoxMarks reports the scroll markers of the box whose top border is
+// row top and which holds box (so its bottom border is the row after it).
+func claudeBoxMarks(pane string, top int, box string) (above, below bool) {
+	lines := strings.Split(pane, "\n")
+	for _, row := range []int{top, top + composerBoxRows(box) + 1} {
+		if row < 0 || row >= len(lines) {
+			continue
+		}
+		a, b := claudeBorderMarks(lines[row])
+		above, below = above || a, below || b
+	}
+	return above, below
+}
+
+// claudeBoxMarked reports whether Claude marks the box as scrolled, either way.
+func claudeBoxMarked(pane string, top int, box string) bool {
+	above, below := claudeBoxMarks(pane, top, box)
+	return above || below
 }
 
 // isComposerStatus reports whether the line is the status/footer row a Claude
@@ -265,7 +311,10 @@ func claudeComposerBoxAt(pane string) (string, int, bool) {
 		return "", -1, false
 	}
 	rows := lines[top+1 : bottom]
-	if len(rows) == 0 || !promptLine.MatchString(rows[0]) {
+	// A view scrolled down past the first row starts with a continuation row,
+	// not ❯; Claude then says so on the border (see claudeScrollMark).
+	markAbove, _ := claudeBorderMarks(lines[top])
+	if len(rows) == 0 || !promptLine.MatchString(rows[0]) && !markAbove {
 		return "", -1, false
 	}
 	out := make([]string, 0, len(rows))

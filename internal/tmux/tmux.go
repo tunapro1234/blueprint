@@ -266,6 +266,13 @@ func classifyComposerAtWidth(pane, message string, paneWidth int) composerVerdic
 	if codexComposerTailMatches(pane, want) {
 		return composerMine
 	}
+	if box, top, ok := claudeComposerBoxAt(pane); ok && claudeBoxMarked(pane, top, box) {
+		// Only part of the composer is in view and it is not our tail: that
+		// proves nothing about the rest, and composerOther would be read as
+		// proof that the paste never entered. Mine-but-unowned presses no key
+		// and leaves the verdict to the witness.
+		return composerMine
+	}
 	got, boxed := composerJudgeText(pane)
 	if !boxed {
 		got = composerContent(pane)
@@ -2625,6 +2632,10 @@ func (c *Client) pasteIntegrity(pane, message string, paneWidths ...int) pasteVe
 		// hiding the opening rows. The tail match proves this is our full paste,
 		// so submission can continue without treating the clipped view as damage.
 		return pasteIntact
+	case claudeBoxMarked(pane, top, box):
+		// Claude says rows are out of view, and what shows is not our tail: a
+		// part of the composer, not evidence that the paste is damaged.
+		return pasteUnreadable
 	case codexComposerViewportFillsPane(pane, top):
 		// A short Codex pane showing a later part of the composer. Checked only
 		// after the prefix rule, so a paste still arriving is never submitted.

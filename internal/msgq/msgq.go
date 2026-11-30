@@ -64,6 +64,14 @@ type Message struct {
 	// screen read inside screenSettleGrace of it is not evidence either way:
 	// a loaded TUI can show the submitted text in its composer for seconds.
 	UnverifiedAt float64 `json:"unverified_at,omitempty"`
+	// UnverifiedCause is the error the last unverified paste ended with, and
+	// UnverifiedScreen the bottom rows of the target's screen at that moment.
+	// Reason is rewritten as the record ages, so without these a record closed
+	// fifteen minutes later no longer says which check failed or what the pane
+	// showed; four forced WhatsApp deliveries were lost that way before anyone
+	// could tell them apart (2026-11-30).
+	UnverifiedCause  string `json:"unverifiedCause,omitempty"`
+	UnverifiedScreen string `json:"unverifiedScreen,omitempty"`
 	// TornClears counts the times bp erased a MUTILATED copy of this message from
 	// the target's composer and allowed it to be sent again. Bounded by
 	// tornClearMax: a paste that tears repeatedly is a pane problem, not
@@ -314,6 +322,10 @@ const (
 	// StatusHangingComposer is positive evidence that the message never left the
 	// composer. It must never be consumed as a successful delivery.
 	StatusHangingComposer = "not delivered (hanging in composer)"
+	// StatusMixedComposer is the same evidence with company: the composer holds
+	// this message AND other text (typically a later paste appended to it), so
+	// it was never submitted and no single Enter or qclear can finish it.
+	StatusMixedComposer = "not delivered (in composer with other text)"
 
 	// unverifiedReason is what a record says while the screen could not confirm
 	// a delivery and the transcript has not yet spoken. It is a WAIT, not a
@@ -360,6 +372,9 @@ const (
 	// on an empty composer (probot-outreach, 2026-08-23).
 	unverifiedGoneReason  = "delivery was unverified and the text is no longer in the composer; bp cannot act — resend it if it did not arrive"
 	shortUnverifiedReason = "short injected message cannot be located by the transcript witness"
+	// mixedComposerReason closes a record whose text is still in the composer
+	// together with other text (see StatusMixedComposer).
+	mixedComposerReason = "not sent: the text is still in the composer together with other text; bp pressed no key on it"
 	// exhaustedReason is the other way into the same waiting state: the screen
 	// kept claiming a proven failure and three pastes could not be verified.
 	// Continuing would only produce more copies of a message that may already
@@ -1590,7 +1605,7 @@ func (q *Queue) settleUnit(ctx context.Context, target Target, u unit, report fu
 	// A combined paste gets a verdict only from its exact text (or a chip that
 	// can stand for nothing else), never a torn one, and none at all once a
 	// member was witnessed or its text cannot be rebuilt.
-	hanging, torn := false, false
+	hanging, torn, mixed := false, false, false
 	if target != nil && u.known && !u.submitted {
 		if pane, err := target.CaptureAnsi(ctx, message.To); err == nil {
 			if u.batch() {
@@ -1599,6 +1614,11 @@ func (q *Queue) settleUnit(ctx context.Context, target Target, u unit, report fu
 				hanging = bptmux.ExactPaste(pane, []string{u.wire}) ||
 					(strings.HasPrefix(message.Reason, hangingPasteReason) && bptmux.ClaudeChipFor(pane, u.wire))
 				torn = bptmux.DamagedPaste(pane, []string{u.wire})
+				// Our text whole, with more text around it: an exact-match test
+				// calls this "no longer in the composer", which on 2026-11-30 told
+				// a sender that a message sitting unsent in compec-site's box
+				// might have arrived.
+				mixed = !hanging && !torn && bptmux.ComposerContains(pane, u.wire)
 			}
 		}
 	}
@@ -1607,6 +1627,8 @@ func (q *Queue) settleUnit(ctx context.Context, target Target, u unit, report fu
 	switch {
 	case hanging:
 		status = StatusHangingComposer
+	case mixed:
+		status = StatusMixedComposer
 	case torn || strings.HasPrefix(message.Reason, damagedPasteReason):
 		status = "not delivered (torn paste)"
 	case message.Reason == exhaustedReason:
@@ -1615,6 +1637,9 @@ func (q *Queue) settleUnit(ctx context.Context, target Target, u unit, report fu
 	closed := true
 	for _, member := range u.members {
 		path, message := member.path, member.Message
+		if mixed {
+			message.Reason = mixedComposerReason
+		}
 		if q.shouldNotify(message) {
 			// Notified is persisted BEFORE the notice is queued. A crash in between
 			// costs one missing notice; the other order would risk sending the same
@@ -1697,6 +1722,9 @@ func noticeText(message Message, stillHanging, stillTorn, external bool) string 
 	} else if strings.HasPrefix(message.Reason, damagedPasteReason) {
 		state = "A TORN COPY WAS NOT SENT and no composer text remains; bp did not clear or resend it — resend only if it did not arrive"
 	}
+	if !stillHanging && message.Reason == mixedComposerReason {
+		state = "NOT SENT, STILL IN THE COMPOSER WITH OTHER TEXT: the box holds this message together with other text (often a later message pasted onto it), so it was never submitted; bp pressed no key on it — look at the pane, then submit or clean the box there, or resend"
+	}
 	if !stillHanging && message.Reason == batchHeldReason {
 		state = "UNCONFIRMED, AND THE COMPOSER WAS NOT EMPTY: the combined paste may still be there, as text or as a paste chip; bp pressed no key on it — inspect the pane, and if it is still there remove it with bp qclear " + message.ID + " or submit it yourself"
 	}
@@ -1715,7 +1743,7 @@ func noticeText(message Message, stillHanging, stillTorn, external bool) string 
 		together = "It was " + note + "; they share this outcome. "
 	}
 	result := "delivery was unverified"
-	if stillHanging || stillTorn || strings.HasPrefix(message.Reason, damagedPasteReason) || message.Reason == exhaustedReason {
+	if stillHanging || stillTorn || strings.HasPrefix(message.Reason, damagedPasteReason) || message.Reason == exhaustedReason || message.Reason == mixedComposerReason {
 		result = "message was not delivered"
 	}
 	// An external record's body is attacker-controlled text that would otherwise
@@ -2634,10 +2662,14 @@ func (q *Queue) sendFailed(ctx context.Context, target Target, rec record, messa
 		// cannot be staged cheaply. So instead of reproducing it, bp records
 		// what the screen looked like when it happened; the next real
 		// occurrence carries its own evidence.
-		if report != nil {
-			if pane, capErr := target.Capture(ctx, rec.To); capErr == nil {
+		// The same frame and cause also go on the record: a CLI sender's log
+		// (the WhatsApp bridge's, for one) does not keep this report.
+		message.UnverifiedCause = err.Error()
+		if pane, capErr := target.Capture(ctx, rec.To); capErr == nil {
+			message.UnverifiedScreen = paneTail(pane, unverifiedSnapshotRows)
+			if report != nil {
 				report(fmt.Sprintf("msgq: %s -> %s UNVERIFIED (%v); final screen rows:\n%s",
-					message.ID, message.To, err, paneTail(pane, unverifiedSnapshotRows)))
+					message.ID, message.To, err, message.UnverifiedScreen))
 			}
 		}
 		// Injected and submitted, but nothing confirmed it either way. Closing

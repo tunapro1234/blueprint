@@ -112,3 +112,22 @@ func TestCombinedPasteIsForeignToTheSendPath(t *testing.T) {
 		}
 	}
 }
+
+func TestComposerContains(t *testing.T) {
+	text := "[whatsapp] first synthetic message about images"
+	for _, c := range []struct {
+		name string
+		pane string
+		want bool
+	}{
+		{"exact is not contains", claudePane("❯ " + text), false},
+		{"followed by more", claudePane("❯ " + text + "[whatsapp] second synthetic message"), true},
+		{"preceded by more", claudePane("❯ draft words " + text), true},
+		{"other text only", claudePane("❯ something else entirely"), false},
+		{"empty", claudePane("❯ "), false},
+	} {
+		if got := ComposerContains(c.pane, text); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

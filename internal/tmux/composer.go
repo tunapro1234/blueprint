@@ -791,6 +791,24 @@ func ExactText(pane, text string) bool {
 	return ok && got != "" && got == stripSpace(text)
 }
 
+// ComposerContains reports whether a complete, unscrolled composer holds text
+// together with something else: text is a strict part of what is in the box,
+// whitespace aside. It is how a message that never left the composer is told
+// apart from one that did, after another paste landed next to it.
+func ComposerContains(pane, text string) bool {
+	if pasteChip(pane) {
+		return false
+	}
+	// Our text with its trailing @token completed by the mention picker is a
+	// damaged copy of ours, not ours plus someone else's.
+	if mentionCompleted(pane, text) {
+		return false
+	}
+	got, ok := composerJudgeText(pane)
+	want := stripSpace(text)
+	return ok && want != "" && got != want && strings.Contains(got, want)
+}
+
 // ComposerEmpty reports true only when the pane has a readable composer box
 // whose content is empty. An unrecognised or unreadable pane is not evidence
 // that a submitted message left the composer.
@@ -821,8 +839,11 @@ func DamagedPaste(pane string, texts []string) bool {
 	if _, complete := composerJudgeText(pane); !complete {
 		return false
 	}
-	verdict, _ := classifyPaste(pane, texts)
-	return verdict == pasteDamaged
+	verdict, text := classifyPaste(pane, texts)
+	// Our text WHOLE with more around it is not a torn paste: the extra is
+	// someone else's (a later paste, a human typing), and erasing the box would
+	// destroy it. ComposerContains reports that state instead.
+	return verdict == pasteDamaged && !ComposerContains(pane, text)
 }
 
 // openCodePasteChip reports whether opencode's paste placeholder is present.

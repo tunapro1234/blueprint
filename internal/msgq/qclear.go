@@ -28,6 +28,7 @@ const leftoverMaxAge = 24 * time.Hour
 var leftoverClosedStatuses = map[string]bool{
 	StatusUnconfirmed:                     true,
 	StatusHangingComposer:                 true,
+	StatusMixedComposer:                   true,
 	"not delivered (verification failed)": true,
 }
 

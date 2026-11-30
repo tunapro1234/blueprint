@@ -719,3 +719,57 @@ func TestAccountCLIAutoPause(t *testing.T) {
 		t.Fatalf("status still paused: %s", out)
 	}
 }
+
+func TestAccountCLIBlock(t *testing.T) {
+	e := newAccountEnv(t)
+	a := e.app(0)
+	a.config.ClaudeAccounts.AutoSwitch = true
+	e.login(1)
+	if out, code := e.run(a, "add"); code != 0 {
+		t.Fatal(out)
+	}
+	e.login(2)
+	if out, code := e.run(a, "add"); code != 0 {
+		t.Fatal(out)
+	}
+	e.api.set(1, 10, 10)
+	e.api.set(2, 95, 50)
+	if out, code := e.run(a, "list", "--refresh"); code != 0 {
+		t.Fatal(out)
+	}
+
+	for _, bad := range [][]string{{"block"}, {"block", "1"}, {"block", "1", "8d"}, {"block", "9", "1d"}, {"unblock"}} {
+		if out, code := e.run(a, bad...); code != 1 {
+			t.Fatalf("%v accepted: %s", bad, out)
+		}
+	}
+	out, code := e.run(a, "block", "1", "2d", "--reason", "keep it for the weekend")
+	if code != 0 || !strings.Contains(out, "slot 1 (") || !strings.Contains(out, "blocked from auto switching until") || strings.Contains(out, "note:") {
+		t.Fatalf("block: %d %s", code, out)
+	}
+	out, code = e.run(a, "status")
+	if code != 0 || !strings.Contains(out, "slot 1 BLOCKED from auto switching until") || !strings.Contains(out, "keep it for the weekend") {
+		t.Fatalf("status: %s", out)
+	}
+	out, code = e.run(a, "auto", "--once")
+	if code != accountAutoNoTarget || !strings.Contains(out, "blocked from auto switching: slot 1") || !e.liveAccessIs(2) {
+		t.Fatalf("blocked auto --once: %d %s", code, out)
+	}
+	out, code = e.run(a, "block", "2", "1h")
+	if code != 0 || !strings.Contains(out, "note: slot 2 is the active account") {
+		t.Fatalf("block active: %d %s", code, out)
+	}
+	if out, code = e.run(a, "unblock", "2"); code != 0 || !strings.Contains(out, "unblocked") {
+		t.Fatalf("unblock 2: %s", out)
+	}
+	if out, code = e.run(a, "unblock", "1"); code != 0 || !strings.Contains(out, "slot 1 (") || !strings.Contains(out, "unblocked") {
+		t.Fatalf("unblock 1: %s", out)
+	}
+	if out, code = e.run(a, "unblock", "1"); code != 0 || !strings.Contains(out, "was not blocked") {
+		t.Fatalf("second unblock: %s", out)
+	}
+	out, code = e.run(a, "auto", "--once")
+	if code != 0 || !e.liveAccessIs(1) {
+		t.Fatalf("auto --once after unblock: %d %s", code, out)
+	}
+}

@@ -123,6 +123,9 @@ type AutoState struct {
 	// Pause, while active, stops usage-based auto switching (bp account
 	// auto pause). A dead active login still switches.
 	Pause *AutoPause `json:"pause,omitempty"`
+	// Blocks keep automatic switching away from single accounts for a while
+	// (bp account block), keyed by account UUID (see AccountBlock).
+	Blocks map[string]AccountBlock `json:"blocks,omitempty"`
 }
 
 // Store is <stateDir>/claude-accounts.

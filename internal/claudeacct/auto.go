@@ -564,10 +564,14 @@ func (m *Manager) AutoOnce(ctx context.Context, opts AutoOptions) (AutoResult, e
 			return result, err
 		}
 	}
+	// Blocked accounts are passed over by every decision below, the dead-login
+	// one included; the active account itself is never treated as blocked.
+	blocked := blockedSlots(accounts, state, now)
+	view := withoutBlocked(accounts, blocked, active)
 	if dead != "" {
-		result.Decision = decideDeadActive(accounts, active, dead, state, opts.Policy, now)
+		result.Decision = decideDeadActive(view, active, dead, state, opts.Policy, now)
 	} else {
-		result.Decision = Decide(accounts, active, state, opts.Policy, now)
+		result.Decision = Decide(view, active, state, opts.Policy, now)
 		if state.Pause.Active(now) {
 			held := result.Decision
 			result.Decision = Decision{Action: AutoNone, From: held.From, ActiveMax: held.ActiveMax, ActiveLimit: held.ActiveLimit,
@@ -578,10 +582,11 @@ func (m *Manager) AutoOnce(ctx context.Context, opts AutoOptions) (AutoResult, e
 			}
 		}
 	}
+	result.Decision.Reason += blockedNote(blocked, active)
 	if result.Decision.Action != AutoSwitch || opts.DryRun {
 		return result, nil
 	}
-	candidates := candidatesFor(accounts, result.Decision, opts.Policy, now)
+	candidates := candidatesFor(view, result.Decision, opts.Policy, now)
 	switched, err := m.switchAmong(ctx, accounts, live, candidates, false, SwitchOptions{Cooldown: opts.Policy.Cooldown, Limits: opts.Policy.Limits})
 	if err != nil {
 		if errors.Is(err, ErrNoTarget) {

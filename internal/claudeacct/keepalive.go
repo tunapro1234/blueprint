@@ -588,6 +588,9 @@ func pingEnv(base []string, req PingRequest) []string {
 // KeepAliveOptions controls one keepalive pass.
 type KeepAliveOptions struct {
 	Model string
+	// blocked are the accounts blocked from auto switching at plan time
+	// (set by planKeepAlive); the weekly-active scope does not pick them.
+	blocked map[int]AccountBlock
 	// DryRun plans without pinging.
 	DryRun bool
 	// SkipBackups leaves backup accounts out of keepalive: they are not
@@ -791,6 +794,11 @@ func (m *Manager) planKeepAlive(ctx context.Context, opts KeepAliveOptions) (Kee
 	if err != nil {
 		return KeepAliveResult{}, nil, KeepAliveState{}, err
 	}
+	autoState, err := m.Store.LoadAutoState()
+	if err != nil {
+		return KeepAliveResult{}, nil, KeepAliveState{}, err
+	}
+	opts.blocked = blockedSlots(accounts, autoState, m.now())
 	result := buildKeepAlive(accounts, state, m.now(), opts)
 	if !opts.DryRun {
 		// The all scope refetches once. The weekly-active scope may pick
@@ -897,6 +905,9 @@ func keepAliveStale(result KeepAliveResult, accounts *Accounts, opts KeepAliveOp
 // skipped. An account whose seven-day window is unknown has no measured room
 // and is not a candidate. 0 means no account qualifies.
 func weeklyTarget(accounts *Accounts, opts KeepAliveOptions, now time.Time) int {
+	// A blocked account is not where auto switching will be, so it is not
+	// the weekly-active account either.
+	accounts = withoutBlocked(accounts, opts.blocked, 0)
 	policy := weeklyPolicy(opts)
 	if hasPreferred(accounts) {
 		if expiring := expiringTargets(accounts, policy, now); len(expiring) > 0 {

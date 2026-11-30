@@ -31,6 +31,7 @@ const accountUsage = `usage:
   bp account role N normal|backup|preferred | bp account priority N P
   bp account auto [--once] [--dry-run] [--threshold P] [--weekly-threshold P] [--json]
   bp account auto pause DURATION [--reason TEXT] | bp account auto resume
+  bp account block N|email|alias DURATION [--reason TEXT] | bp account unblock N|email|alias
   bp account keepalive [--once] [--dry-run] [--scope all|weekly-active] [--weekly|--no-weekly] [--model M] [--json]
   bp account bind <agent> N|email|alias|default
   bp account unbind <agent>
@@ -71,6 +72,13 @@ bp account auto pause DURATION stops usage-based auto switching for that long
 alike; a new pause replaces the old one and bp account auto resume ends it
 early. A dead active login still switches during a pause. bp account status
 shows the pause.
+
+bp account block N DURATION keeps automatic switching away from one account
+for that long (same durations as pause): auto switching, a dead-login switch,
+bp account switch with a strategy and the weekly-active keepalive choice all
+pass it over. It does not move away from the account if it is already active,
+and bp account switch N still switches to it by hand. bp account unblock N
+ends the block early; bp account status lists the blocks.
 
 A preferred account is used by auto switching first whenever one has room,
 even while the active account still has room, and auto switching returns to
@@ -145,6 +153,10 @@ func (a *app) account(args []string) error {
 		return a.accountSetDisabled(manager, command == "disable", rest)
 	case "auto":
 		return a.accountAuto(manager, rest)
+	case "block":
+		return a.accountBlock(manager, rest)
+	case "unblock":
+		return a.accountUnblock(manager, rest)
 	case "keepalive":
 		return a.accountKeepAlive(manager, rest)
 	case "bind":
@@ -352,6 +364,11 @@ func (a *app) accountStatus(m *claudeacct.Manager, args []string) error {
 	if line := claudeacct.PauseLine(state, time.Now()); line != "" {
 		fmt.Fprintln(a.out, line)
 	}
+	if accounts, err := m.Store.Load(); err == nil {
+		for _, line := range claudeacct.BlockLines(accounts, state, time.Now()) {
+			fmt.Fprintln(a.out, line)
+		}
+	}
 	if len(cfg.Limits) > 0 {
 		keys := make([]string, 0, len(cfg.Limits))
 		for key := range cfg.Limits {
@@ -414,6 +431,52 @@ func (a *app) accountSwitch(m *claudeacct.Manager, args []string) error {
 	}
 	a.printSwitchNotes(result)
 	fmt.Fprintf(a.out, "switched to slot %d (%s); running Claude agents pick it up on their next request\n", result.To.Number, result.To.Email)
+	if state, err := m.Store.LoadAutoState(); err == nil {
+		if block := state.BlockFor(result.To, time.Now()); block != nil {
+			fmt.Fprintf(a.out, "note: slot %d is blocked from auto switching until %s; auto switching may still move away from it, and will not come back to it before then\n",
+				result.To.Number, block.Until.Local().Format("2006-01-02 15:04"))
+		}
+	}
+	return nil
+}
+
+func (a *app) accountBlock(m *claudeacct.Manager, args []string) error {
+	flags, positional, err := accountFlags(args, map[string]bool{"--reason": true}, nil)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 2 {
+		return errors.New(accountUsage)
+	}
+	d, err := claudeacct.ParsePauseDuration(positional[1])
+	if err != nil {
+		return err
+	}
+	slot, block, err := m.BlockAccount(a.ctx, positional[0], d, flags["--reason"])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "slot %d (%s) blocked from auto switching until %s; bp account unblock %d ends it early\n",
+		slot.Number, slot.Email, block.Until.Local().Format("2006-01-02 15:04"), slot.Number)
+	if overview, err := m.Overview(a.ctx, claudeacct.OverviewOptions{}); err == nil && overview.LiveSlot == slot.Number {
+		fmt.Fprintf(a.out, "note: slot %d is the active account; the block does not move away from it, it only keeps auto switching from coming back to it\n", slot.Number)
+	}
+	return nil
+}
+
+func (a *app) accountUnblock(m *claudeacct.Manager, args []string) error {
+	if len(args) != 1 {
+		return errors.New(accountUsage)
+	}
+	slot, ended, err := m.UnblockAccount(a.ctx, args[0])
+	if err != nil {
+		return err
+	}
+	if ended == nil {
+		fmt.Fprintf(a.out, "slot %d (%s) was not blocked\n", slot.Number, slot.Email)
+		return nil
+	}
+	fmt.Fprintf(a.out, "slot %d (%s) unblocked; auto switching may use it again\n", slot.Number, slot.Email)
 	return nil
 }
 

@@ -182,6 +182,16 @@ ends it early, and it ends by itself at its end time. A dead active login (see
 below) still switches during a pause. `bp account status` shows the pause and
 its end time, and the daemon logs it once when it starts and once when it ends.
 
+`bp account block N DURATION [--reason TEXT]` keeps automatic switching away
+from one account for a while (same durations, at most `7d`): auto switching,
+a dead-login switch, `bp account switch` with a strategy and the
+weekly-active keepalive choice all pass it over, and the decision names the
+block. It does not move away from the account when it is already active, and
+`bp account switch N` still switches to it by hand. A new block on the same
+account replaces the old one; `bp account unblock N` ends it early.
+`bp account status` lists the blocks. Blocks live in `auto-state.json`, keyed
+by the account's UUID.
+
 `limits` lowers the thresholds for single accounts: an account with `40` counts
 as used up at 40% of its 5h or 7d window (an entry caps both windows, below
 `threshold` and `weeklyThreshold` alike), so switching (manual `best` and

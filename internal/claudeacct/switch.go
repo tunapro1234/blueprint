@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,6 +105,12 @@ func (m *Manager) Switch(ctx context.Context, opts SwitchOptions) (SwitchResult,
 			m.refreshDueUsage(ctx, accounts, live, ListMaxAge)
 		}
 		candidates = strategyCandidates(accounts, live, opts.Strategy, opts.Limits, m.now())
+		// A strategy picks for the operator, so it passes over blocked
+		// accounts like auto switching does; naming the slot overrides that.
+		if state, err := m.Store.LoadAutoState(); err == nil {
+			blocked := blockedSlots(accounts, state, m.now())
+			candidates = slices.DeleteFunc(candidates, func(n int) bool { _, ok := blocked[n]; return ok })
+		}
 	}
 	return m.switchAmong(ctx, accounts, live, candidates, explicit, opts)
 }

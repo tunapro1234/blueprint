@@ -344,7 +344,7 @@ func TestMessageQueuesOfflineAndAttachesPendingOnce(t *testing.T) {
 		if len(entries) != 1 || entries[0].Kind != "msg" || entries[0].From != "ada" || entries[0].Text != "hello" {
 			t.Fatalf("pending=%+v", entries)
 		}
-		if got := readTestOutput(t, out); got != "queued for alp (offline; delivered when it opens)\n" {
+		if got := readTestOutput(t, out); got != "queued for alp (offline; delivered when it opens)\nRESULT=queued ROUTE=offline\n" {
 			t.Fatalf("output=%q", got)
 		}
 	})

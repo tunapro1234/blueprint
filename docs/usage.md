@@ -227,7 +227,8 @@ acknowledgement alone is not proof of agent delivery: inspect the channel
 again before reporting its state, because a `queued` result can already have
 become `delivered`. A message to an agent without a live session goes to its
 offline spool and arrives as a digest when the agent opens
-(`queued for <name> (offline; delivered when it opens)`). Canonical names win;
+(`queued for <name> (offline; delivered when it opens)`, then
+`RESULT=queued ROUTE=offline`; there is no channel to inspect). Canonical names win;
 a native display title also works when it matches exactly one live session.
 
 Known issue: on macOS, messages to Codex agents started by bp currently stay

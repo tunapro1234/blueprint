@@ -118,7 +118,7 @@ func TestMessageKeepsTerminalPathsBeforeInbox(t *testing.T) {
 	if err := a.message([]string{"phone", "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := readTestOutput(t, a.out); got != "queued for phone (offline; delivered when it opens)\n" {
+	if got := readTestOutput(t, a.out); got != "queued for phone (offline; delivered when it opens)\nRESULT=queued ROUTE=offline\n" {
 		t.Fatalf("output=%q", got)
 	}
 	if snapshot, err := pending.Load(stateDir, "phone"); err != nil || len(snapshot.Entries) != 1 {

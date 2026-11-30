@@ -2562,6 +2562,9 @@ func (a *app) message(args []string) error {
 			return err
 		}
 		fmt.Fprintf(a.out, "queued for %s (offline; delivered when it opens)\n", name)
+		// No channel: the spool has no per-message id and bp qstat cannot see
+		// it. ROUTE=offline tells a caller where the text went instead.
+		fmt.Fprintln(a.out, "RESULT=queued ROUTE=offline")
 		return nil
 	}
 	attachPending := !strings.HasPrefix(message, "/")
@@ -2937,7 +2940,7 @@ func (a *app) reportInFlight(existing msgq.Message) {
 // regexes, and a rewording would have silently sent it down the wrong path.
 //
 // The contract: the final line is `RESULT=<verdict>` with an optional
-// ` CHANNEL=<id>`, verdict is one of delivered|queued|unverified|duplicate, and
+// ` CHANNEL=<id>` (an offline target gets ` ROUTE=offline` and no channel), verdict is one of delivered|queued|unverified|duplicate, and
 // neither the keys nor the verdict words ever change — new information arrives
 // as NEW keys appended to the line, never by renaming these. Failures that
 // return an error (unknown target, refused flag) keep signalling through the

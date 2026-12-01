@@ -486,3 +486,45 @@ func TestRuntimeBlockReasonNamesARunningTurn(t *testing.T) {
 		t.Fatalf("reason %q", got)
 	}
 }
+
+// A turn left open by a process that is gone (closed mid-turn, resumed in the
+// same pane) is stale at once, not after the ceiling: the 2026-12-01 omega-data
+// and omega-verification queues waited at idle panes until it ran out.
+func TestOpenTurnOlderThanTheProcessIsStale(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	dir := filepath.Join(home, "projects", "-work")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	id := "11111111-2222-3333-4444-666666666666"
+	now := time.Now().UTC()
+	opened := now.Add(-5 * time.Minute)
+	row := `{"type":"user","timestamp":"` + opened.Format(time.RFC3339Nano) + `","message":{"role":"user","content":[{"type":"text","text":"do the thing"}]}}` + "\n"
+	if e := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(row), 0600); e != nil {
+		t.Fatal(e)
+	}
+	agent := Agent{Name: "agent", Folder: "/work"}
+	for _, tc := range []struct {
+		name    string
+		started time.Time
+		busy    bool
+	}{
+		{"process unknown", time.Time{}, true},
+		{"process older than the turn", opened.Add(-time.Hour), true},
+		{"process within the slack", opened.Add(time.Second), true},
+		{"process started after the turn", opened.Add(time.Minute), false},
+	} {
+		a := &cache.Activity{State: "unknown", ObservedAt: now}
+		claudeRuntimeBoundSince(agent, a, id, tc.started)
+		if tc.busy && (a.TurnBusy == nil || !*a.TurnBusy || a.State != "working") {
+			t.Fatalf("%s: a live open turn was not kept: %+v", tc.name, a)
+		}
+		if !tc.busy && (a.TurnBusy != nil || a.Reason != reasonTurnStale) {
+			t.Fatalf("%s: a dead process's turn was kept open: %+v", tc.name, a)
+		}
+		if !tc.busy && (!rescueStaleOpenTurn(a, false) || a.State != "idle") {
+			t.Fatalf("%s: a quiet pane was not rescued: %+v", tc.name, a)
+		}
+	}
+}

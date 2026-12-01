@@ -64,7 +64,8 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 		if bindErr != nil {
 			state.Runtime, a.Reason = "claude", bindErr.Error()
 		} else {
-			state = claudeRuntimeBound(agent, a, id)
+			started, _ := processStartedAt(process.PID)
+			state = claudeRuntimeBoundSince(agent, a, id, started)
 		}
 	} else {
 		state.Runtime = process.Command
@@ -497,6 +498,16 @@ func claudeRuntime(agent Agent, a *cache.Activity) cache.State {
 }
 
 func claudeRuntimeBound(agent Agent, a *cache.Activity, liveID string) cache.State {
+	return claudeRuntimeBoundSince(agent, a, liveID, time.Time{})
+}
+
+// processStartSlack covers the resolution of a process start time read from
+// /proc (boot time in whole seconds, start in clock ticks).
+const processStartSlack = 2 * time.Second
+
+// claudeRuntimeBoundSince is claudeRuntimeBound for a Claude process started
+// at started (zero when unknown).
+func claudeRuntimeBoundSince(agent Agent, a *cache.Activity, liveID string, started time.Time) cache.State {
 	state := cache.State{LastHumanAge: -1, Runtime: "claude"}
 	id, binding := launchThread(agent, false), "claude-session-name"
 	if liveID != "" {
@@ -539,6 +550,16 @@ func claudeRuntimeBound(agent Agent, a *cache.Activity, liveID string) cache.Sta
 	}
 	age := a.ObservedAt.Sub(stamp)
 	if age < -time.Minute || (phase == turnOpenVerdict && age > turnOpenCeiling) {
+		a.Reason = reasonTurnStale
+		return state
+	}
+	// A turn whose last record is older than the Claude process itself was
+	// left open by a process that is gone: closed mid-turn and resumed in the
+	// same pane (omega-data and omega-verification, 2026-12-01). It cannot be
+	// running here, so it is as stale as one past the ceiling; the screen
+	// still decides, through rescueStaleOpenTurn. Without this the queue
+	// waited out the whole ceiling at an idle pane.
+	if phase == turnOpenVerdict && !started.IsZero() && stamp.Before(started.Add(-processStartSlack)) {
 		a.Reason = reasonTurnStale
 		return state
 	}

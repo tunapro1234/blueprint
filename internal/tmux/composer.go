@@ -260,8 +260,19 @@ func claudeComposerBoxAt(pane string) (string, int, bool) {
 			status = i // the LAST match: the live footer, never a transcript quote
 		}
 	}
-	if status < 0 {
-		return "", -1, false
+	footerless := status < 0
+	if footerless {
+		// A short pane drops the footer first: on a 13-row pane Claude stops
+		// drawing it once the box holds two rows, and the bottom border becomes
+		// the pane's last row (measured on Claude Code 2.1.333, 2026-12-01).
+		// Without this the box went unread, the composer was taken for empty,
+		// Enter was never pressed on a paste, and the next message was pasted
+		// onto it (omega-model, three messages glued in one box).
+		last := lastTextRow(lines)
+		if last < 0 || !isComposerBoxBorder(lines[last]) || otherHarnessPane(pane) {
+			return "", -1, false
+		}
+		status = last + 1
 	}
 	// A modal picker anywhere in the footer region means the composer is not the
 	// thing on screen: no box, and nothing may be typed into this pane.
@@ -311,6 +322,11 @@ func claudeComposerBoxAt(pane string) (string, int, bool) {
 		return "", -1, false
 	}
 	rows := lines[top+1 : bottom]
+	// Claude drops the footer only for a box of two rows or more; a footerless
+	// single row is no shape it draws, so it stays unread.
+	if footerless && len(rows) < 2 {
+		return "", -1, false
+	}
 	// A view scrolled down past the first row starts with a continuation row,
 	// not ❯; Claude then says so on the border (see claudeScrollMark).
 	markAbove, _ := claudeBorderMarks(lines[top])
@@ -329,6 +345,55 @@ func claudeComposerBoxAt(pane string) (string, int, bool) {
 		out = append(out, strings.TrimRight(clean, " \t\u00a0"))
 	}
 	return strings.Join(out, "\n"), top, true
+}
+
+// lastTextRow is the index of the pane's last row with visible text, or -1.
+func lastTextRow(lines []string) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(ansiSeq.ReplaceAllString(lines[i], "")) != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+// claudeComposerCut reports a Claude composer box that runs off the bottom of
+// a very short pane: no footer, no bottom border, only the top border (plain
+// with the prompt row under it, or marked "↑ N more") and the rows below it.
+// On a 10-row pane Claude draws this as soon as the box holds two rows
+// (measured 2026-12-01). Its content cannot be read, so it is never empty:
+// nothing may be pasted onto it and no Enter may be pressed on it.
+func claudeComposerCut(pane string) bool {
+	if otherHarnessPane(pane) {
+		return false
+	}
+	lines := strings.Split(pane, "\n")
+	for _, line := range lines {
+		if isComposerStatus(line) {
+			return false
+		}
+	}
+	last := lastTextRow(lines)
+	if last < 0 || isComposerBoxBorder(lines[last]) {
+		return false
+	}
+	for j := last - 1; j >= 0 && last-j <= composerBoxMaxRows; j-- {
+		if !isComposerBoxBorder(lines[j]) {
+			continue
+		}
+		// Claude cuts the box only once it holds two rows; a border over a
+		// single row is not this shape.
+		above, _ := claudeBorderMarks(lines[j])
+		return last-j >= 2 && (above || promptLine.MatchString(lines[j+1]))
+	}
+	return false
+}
+
+// otherHarnessPane reports a pane the screen proves is not Claude Code: the
+// footerless readings above are Claude's, and Hermes draws a footerless box
+// of its own.
+func otherHarnessPane(pane string) bool {
+	return HermesPane(pane) || CodexPane(pane) || OpenCodePane(pane)
 }
 
 func isClaudeUsageLimitNoticeLine(line string) bool {
@@ -729,6 +794,10 @@ const (
 	// in bypass-permissions mode. The reason carries the prompt's heading and
 	// the command's first line so the operator knows what is being asked.
 	BlockedByPermission = "permission prompt is waiting — only a human may answer"
+	// BlockedByCutComposer is a composer box cut off by a very short pane (see
+	// claudeComposerCut): its text cannot be read, so bp neither pastes onto it
+	// nor presses Enter. A taller window makes it readable again.
+	BlockedByCutComposer = "composer is cut off by a short pane and cannot be read; make the window taller"
 )
 
 // ComposerBlockReason names why a pane cannot take a message, or "" when nothing
@@ -770,6 +839,9 @@ func ComposerContentBlockReason(pane string, texts []string) string {
 	}
 	if OpenRemoteControlMenu(pane) {
 		return BlockedByRemoteMenu
+	}
+	if claudeComposerCut(pane) {
+		return BlockedByCutComposer
 	}
 	if !composerFilled(pane) {
 		return ""

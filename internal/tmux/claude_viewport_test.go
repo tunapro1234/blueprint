@@ -21,6 +21,10 @@ type claudeViewportTerminal struct {
 	// marker draws a clipped view the way Claude Code 2.1.33x does: "↑ N
 	// more" on the top border and no ❯ on the first visible row.
 	marker bool
+	// short is a pane too short for the whole footer: once the box holds two
+	// rows Claude drops its status rows (13-row pane), and with cut it drops
+	// the bottom border too (10-row pane). Measured 2026-12-01.
+	short, cut bool
 }
 
 func (tt *claudeViewportTerminal) pane() string {
@@ -55,6 +59,9 @@ func (tt *claudeViewportTerminal) pane() string {
 	pane := claudePane(rendered...)
 	if tt.marker && hidden > 0 {
 		pane = strings.Replace(pane, boxBorderTop, markedBorder("↑", hidden), 1)
+	}
+	if (tt.short || tt.cut) && len(rendered) >= 2 {
+		pane = shortPane(pane, tt.cut)
 	}
 	if !tt.usageLimited {
 		return pane

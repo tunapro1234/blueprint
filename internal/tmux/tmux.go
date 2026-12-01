@@ -36,6 +36,9 @@ func Typing(pane string) bool {
 	if box, _, ok := claudeComposerBoxAt(pane); ok {
 		return stripSpace(box) != ""
 	}
+	if claudeComposerCut(pane) {
+		return true
+	}
 	return composerContent(pane) != ""
 }
 
@@ -271,6 +274,10 @@ func classifyComposerAtWidth(pane, message string, paneWidth int) composerVerdic
 		// proves nothing about the rest, and composerOther would be read as
 		// proof that the paste never entered. Mine-but-unowned presses no key
 		// and leaves the verdict to the witness.
+		return composerMine
+	}
+	if claudeComposerCut(pane) {
+		// The same for a box whose bottom is cut off by a short pane.
 		return composerMine
 	}
 	got, boxed := composerJudgeText(pane)
@@ -2225,6 +2232,8 @@ func (c *Client) send(ctx context.Context, session, message string, pending []st
 		return finished, c.provenFailure(ctx, session, pane, composerOtherReason)
 	case sendUnowned:
 		return finished, fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
+	case sendPasteNotSeen:
+		return finished, ErrPasteNotVisible
 	default:
 		return finished, fmt.Errorf("%w: %s", ErrUnverified, UnverifiedSubmitUnconfirmed)
 	}
@@ -2665,6 +2674,9 @@ const (
 	sendMismatch
 	// Text may contain an edit or a partial render; leave it untouched.
 	sendUnowned
+	// sendPasteNotSeen: the composer read empty straight after the paste, so
+	// no Enter was pressed (ErrPasteNotVisible).
+	sendPasteNotSeen
 )
 
 // submit presses Enter to send the freshly injected message, then verifies the
@@ -2778,6 +2790,11 @@ func (c *Client) submitWithUsageLimit(ctx context.Context, target, session, mess
 			// the paste) it proves nothing — the paste may never have registered.
 			if held {
 				return sendVerified
+			}
+			if !entered {
+				// No Enter was pressed: say so, rather than the generic
+				// "submission unverified", which reads as if one was.
+				return sendPasteNotSeen
 			}
 			return sendUnverified
 		case composerOther:

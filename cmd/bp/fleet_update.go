@@ -65,6 +65,9 @@ type fleetUpdateBackend interface {
 	Settle(string) (string, error)
 	Verify(string, string, string, string) error
 	ApplyBar(string)
+	// Launch is what the agent's Claude process was started with (zero for
+	// other harnesses or when it cannot be read).
+	Launch(string) claudeLaunch
 }
 
 func parseFleetUpdate(args []string) (fleetUpdateOptions, error) {
@@ -414,6 +417,12 @@ func (a *app) planFleetUpdate(fleet book.Fleet, states map[string]book.State, op
 			report.Agents = append(report.Agents, row)
 			continue
 		}
+		// A Claude session resumed on a new model has no record of it until
+		// its first reply; without this a second run restarts it again.
+		currentModel, currentEffort := runtime.Model, runtime.Effort
+		if row.Harness == "claude" {
+			currentModel, currentEffort = verifiedModelEffort(*runtime, backend.Launch(name))
+		}
 		pane, captureErr := backend.Capture(name)
 		switch {
 		case captureErr != nil:
@@ -430,12 +439,12 @@ func (a *app) planFleetUpdate(fleet book.Fleet, states map[string]book.State, op
 			row.Status, row.Reason = "deferred", "unsent user text in composer"
 		case state.ScreenBusy || state.TurnBusy || runtime.Activity.State != "idle" || bptmux.Busy(pane):
 			row.Status, row.Reason = "deferred", "agent busy"
-		case runtime.Model == "":
+		case currentModel == "":
 			row.Status, row.Reason = "deferred", "current model unknown"
-		case runtime.Effort == "":
+		case currentEffort == "":
 			row.Status, row.Reason = "deferred", "current effort unknown"
 		}
-		row.OldModel, row.OldEffort = runtime.Model, runtime.Effort
+		row.OldModel, row.OldEffort = currentModel, currentEffort
 		row.NewModel, row.NewEffort = mappedModel(row.OldModel, opts.models), row.OldEffort
 		if len(opts.models) > 0 && row.OldModel != "" && row.OldEffort != "" && fleetModelMigrationMatches(agent, row.Harness) {
 			row.storeModels = true
@@ -645,6 +654,9 @@ func (b *liveFleetUpdate) Verify(name, threadID, model, effort string) error {
 	for attempt := 0; attempt < 20; attempt++ {
 		state, err := b.observe(name)
 		if err == nil {
+			if state.Runtime == "claude" {
+				state.Model, state.Effort = verifiedModelEffort(state, b.Launch(name))
+			}
 			last = state
 			if state.Activity != nil && state.Activity.ThreadID == threadID && state.Model == model && state.Effort == effort {
 				return nil
@@ -659,6 +671,35 @@ func (b *liveFleetUpdate) Verify(name, threadID, model, effort string) error {
 		thread = last.Activity.ThreadID
 	}
 	return fmt.Errorf("verification mismatch: thread/model/effort got %s/%s/%s, want %s/%s/%s", thread, last.Model, last.Effort, threadID, model, effort)
+}
+
+// verifiedModelEffort is the model and effort a restarted agent runs on.
+// Codex records them in the thread. A resumed Claude session has written
+// nothing yet: its newest model record is the previous process's (2026-12-01:
+// eight agents restarted onto Opus all failed verification because the last
+// reply was Fable). A record older than the process therefore yields to the
+// launch line, the same rule the bar uses (claudeBarModel), and a record of
+// this process fills in only what it names.
+func verifiedModelEffort(state cache.State, launch claudeLaunch) (string, string) {
+	if state.Runtime != "claude" {
+		return state.Model, state.Effort
+	}
+	model, effort := launch.model, launch.effort
+	recorded := state.Model != "" || state.PickedModel != "" || state.PickedEffort != ""
+	if recorded && (launch.started.IsZero() || state.ModelAt.IsZero() || !state.ModelAt.Before(launch.started)) {
+		for _, v := range []struct {
+			dst  *string
+			vals []string
+		}{{&model, []string{state.PickedModel, state.Model}}, {&effort, []string{state.PickedEffort, state.Effort}}} {
+			for _, value := range v.vals {
+				if value != "" {
+					*v.dst = value
+					break
+				}
+			}
+		}
+	}
+	return model, effort
 }
 
 func (a *app) printFleetUpdate(report fleetUpdateReport, jsonOutput bool) error {
@@ -877,6 +918,14 @@ func (b *liveFleetUpdate) observe(name string) (cache.State, error) {
 }
 
 func (b *liveFleetUpdate) ApplyBar(name string) { b.app.applyOpenBar(name) }
+
+func (b *liveFleetUpdate) Launch(name string) claudeLaunch {
+	process, err := b.app.tmux.PaneProcess(b.app.ctx, name)
+	if err != nil {
+		return claudeLaunch{}
+	}
+	return claudeLaunchOf(process.PID)
+}
 
 func (a *app) managedFleetLaunch(name string, opts bptmux.OpenOptions) (bptmux.OpenOptions, error) {
 	// A restart comes back on the account the agentbook binds now, checked

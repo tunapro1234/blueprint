@@ -33,6 +33,7 @@ type fakeFleetUpdater struct {
 	settled    []string
 	settleNote string
 	settleErr  error
+	launches   map[string]claudeLaunch
 }
 
 type fleetRestart struct {
@@ -74,6 +75,9 @@ func (f *fakeFleetUpdater) Verify(name, _, _, _ string) error {
 	return f.verifyErr
 }
 func (f *fakeFleetUpdater) ApplyBar(name string) { f.bars = append(f.bars, name) }
+func (f *fakeFleetUpdater) Launch(name string) claudeLaunch {
+	return f.launches[name]
+}
 
 func liveFleetState(runtime, state, model, effort string) book.State {
 	blocked := state != "idle"
@@ -630,5 +634,58 @@ func TestFleetUpdateDefersSessionThatStayedForBackgroundWork(t *testing.T) {
 	}
 	if len(backend.verified) != 0 {
 		t.Fatal("verified a restart that never happened")
+	}
+}
+
+// A resumed Claude session has written nothing on the new process yet, so its
+// last reply names the old model; verification reads the launch line instead.
+func TestVerifiedModelEffortAfterClaudeRestart(t *testing.T) {
+	started := time.Date(2026, 12, 1, 22, 0, 0, 0, time.UTC)
+	launch := claudeLaunch{model: "claude-opus-5-5", effort: "high", started: started}
+	old := cache.State{Runtime: "claude", Model: "claude-fable-5-2", Effort: "medium", ModelAt: started.Add(-time.Hour)}
+	if m, e := verifiedModelEffort(old, launch); m != "claude-opus-5-5" || e != "high" {
+		t.Fatalf("record of the old process won: %s/%s", m, e)
+	}
+	fresh := cache.State{Runtime: "claude", Model: "claude-fable-5-2", ModelAt: started.Add(time.Minute)}
+	if m, e := verifiedModelEffort(fresh, launch); m != "claude-fable-5-2" || e != "high" {
+		t.Fatalf("record of this process ignored: %s/%s", m, e)
+	}
+	picked := cache.State{Runtime: "claude", Model: "claude-opus-5-5", PickedEffort: "low", ModelAt: started.Add(time.Minute)}
+	if _, e := verifiedModelEffort(picked, launch); e != "low" {
+		t.Fatalf("a /effort pick of this process ignored: %s", e)
+	}
+	if m, _ := verifiedModelEffort(old, claudeLaunch{}); m != "claude-fable-5-2" {
+		t.Fatalf("without a launch line the record must stand: %s", m)
+	}
+	codex := cache.State{Runtime: "codex", Model: "gpt-old", Effort: "medium", ModelAt: started.Add(-time.Hour)}
+	if m, e := verifiedModelEffort(codex, launch); m != "gpt-old" || e != "medium" {
+		t.Fatalf("codex changed: %s/%s", m, e)
+	}
+}
+
+// A Claude agent already restarted onto the new model, which has not replied
+// since, still has a record from the old process; a second run must not
+// restart it again.
+func TestFleetUpdateTrustsLaunchLineOverOldRecord(t *testing.T) {
+	started := time.Now().Add(-time.Minute)
+	run := func(launch claudeLaunch) int {
+		fleet := testFleet("root")
+		root := fleet.Agents["root"]
+		root.Launch = &bptmux.OpenOptions{Args: []string{"--model", "claude-opus-5-5"}}
+		fleet.Agents["root"] = root
+		state := liveFleetState("claude", "idle", "claude-fable-5-2", "high")
+		state.Runtime.ModelAt = started.Add(-time.Hour)
+		backend := &fakeFleetUpdater{launches: map[string]claudeLaunch{"root": launch}}
+		a, _ := fleetUpdateApp(t, backend, fleet, map[string]book.State{"root": state})
+		if err := a.fleetUpdate([]string{"--models", "claude-fable-5-2=claude-opus-5-5", "--yes"}); err != nil {
+			t.Fatal(err)
+		}
+		return len(backend.restarts)
+	}
+	if n := run(claudeLaunch{}); n != 1 {
+		t.Fatalf("control: an unknown launch with an old record restarted %d times, want 1", n)
+	}
+	if n := run(claudeLaunch{model: "claude-opus-5-5", effort: "high", started: started}); n != 0 {
+		t.Fatalf("restarted an agent already on the new model %d times", n)
 	}
 }

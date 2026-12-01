@@ -654,6 +654,15 @@ func TestVerifiedModelEffortAfterClaudeRestart(t *testing.T) {
 	if _, e := verifiedModelEffort(picked, launch); e != "low" {
 		t.Fatalf("a /effort pick of this process ignored: %s", e)
 	}
+	// A /model pick is a display name; it counts as the id it stands for.
+	picked = cache.State{Runtime: "claude", Model: "claude-opus-5-5", PickedModel: "`Fable 5.2`", ModelAt: started.Add(time.Minute)}
+	if m, _ := verifiedModelEffort(picked, launch); m != "claude-fable-5-2" {
+		t.Fatalf("a /model pick read as %q", m)
+	}
+	picked.PickedModel = "Some New Thing"
+	if m, _ := verifiedModelEffort(picked, launch); m != "claude-opus-5-5" {
+		t.Fatalf("an unreadable pick replaced the reply's model id: %q", m)
+	}
 	if m, _ := verifiedModelEffort(old, claudeLaunch{}); m != "claude-fable-5-2" {
 		t.Fatalf("without a launch line the record must stand: %s", m)
 	}
@@ -687,5 +696,23 @@ func TestFleetUpdateTrustsLaunchLineOverOldRecord(t *testing.T) {
 	}
 	if n := run(claudeLaunch{model: "claude-opus-5-5", effort: "high", started: started}); n != 0 {
 		t.Fatalf("restarted an agent already on the new model %d times", n)
+	}
+}
+
+func TestClaudePickedModelID(t *testing.T) {
+	for display, want := range map[string]string{
+		"Fable 5.2":             "claude-fable-5-2",
+		"`Opus 5.5`":            "claude-opus-5-5",
+		"Fable 5":               "claude-fable-5",
+		"Opus 5.5 (1M context)": "claude-opus-5-5[1m]",
+		"`Opus 5 (1M context)`": "claude-opus-5[1m]",
+		"claude-haiku-5-5":      "claude-haiku-5-5",
+		"MODEL":                 "",
+		"Default (recommended)": "",
+		"":                      "",
+	} {
+		if got := claudePickedModelID(display); got != want {
+			t.Errorf("%q -> %q, want %q", display, got, want)
+		}
 	}
 }

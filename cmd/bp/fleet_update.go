@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -679,7 +680,9 @@ func (b *liveFleetUpdate) Verify(name, threadID, model, effort string) error {
 // eight agents restarted onto Opus all failed verification because the last
 // reply was Fable). A record older than the process therefore yields to the
 // launch line, the same rule the bar uses (claudeBarModel), and a record of
-// this process fills in only what it names.
+// this process fills in only what it names. A /model pick names a display
+// name ("Fable 5.2"); --models maps model ids, so a pick counts only when it
+// reads as one (claudePickedModelID), otherwise the last reply's id stands.
 func verifiedModelEffort(state cache.State, launch claudeLaunch) (string, string) {
 	if state.Runtime != "claude" {
 		return state.Model, state.Effort
@@ -690,7 +693,7 @@ func verifiedModelEffort(state cache.State, launch claudeLaunch) (string, string
 		for _, v := range []struct {
 			dst  *string
 			vals []string
-		}{{&model, []string{state.PickedModel, state.Model}}, {&effort, []string{state.PickedEffort, state.Effort}}} {
+		}{{&model, []string{claudePickedModelID(state.PickedModel), state.Model}}, {&effort, []string{state.PickedEffort, state.Effort}}} {
 			for _, value := range v.vals {
 				if value != "" {
 					*v.dst = value
@@ -700,6 +703,31 @@ func verifiedModelEffort(state cache.State, launch claudeLaunch) (string, string
 		}
 	}
 	return model, effort
+}
+
+var claudeDisplayModel = regexp.MustCompile(`^(Opus|Sonnet|Haiku|Fable) (\d+)(?:\.(\d+))?( \(1M context\))?$`)
+
+// claudePickedModelID turns the display name a Claude /model command printed
+// ("Fable 5.2", "Opus 5.5 (1M context)") into the model id it stands for
+// ("claude-fable-5-2", "claude-opus-5-5[1m]"), or "" when it is not one of
+// those shapes.
+func claudePickedModelID(display string) string {
+	display = strings.TrimSpace(strings.Trim(strings.TrimSpace(display), "`"))
+	if strings.HasPrefix(display, "claude-") {
+		return display
+	}
+	match := claudeDisplayModel.FindStringSubmatch(display)
+	if match == nil {
+		return ""
+	}
+	id := "claude-" + strings.ToLower(match[1]) + "-" + match[2]
+	if match[3] != "" {
+		id += "-" + match[3]
+	}
+	if match[4] != "" {
+		id += "[1m]"
+	}
+	return id
 }
 
 func (a *app) printFleetUpdate(report fleetUpdateReport, jsonOutput bool) error {

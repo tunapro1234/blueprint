@@ -711,7 +711,7 @@ func (c *Client) PaneCommand(ctx context.Context, session string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	return boxedCommand(session, strings.TrimSpace(string(out))), nil
 }
 
 func (c *Client) paneWidth(ctx context.Context, session string) (int, error) {
@@ -733,7 +733,7 @@ func (c *Client) PaneProcess(ctx context.Context, session string) (PaneProcess, 
 		if !ok || entry.Process.PID == 0 {
 			return PaneProcess{}, fmt.Errorf("tmux pane process not found for %s", session)
 		}
-		return entry.Process, nil
+		return boxedProcess(session, entry.Process), nil
 	}
 	out, err := c.run(ctx, nil, "list-panes", "-t", "="+session+":", "-F", "#{pane_active}\t#{pane_current_command}\t#{pane_pid}")
 	if err != nil {
@@ -754,11 +754,11 @@ func (c *Client) PaneProcess(ctx context.Context, session string) (PaneProcess, 
 			fallback = process
 		}
 		if strings.TrimSpace(fields[0]) == "1" {
-			return process, nil
+			return boxedProcess(session, process), nil
 		}
 	}
 	if fallback.PID != 0 {
-		return fallback, nil
+		return boxedProcess(session, fallback), nil
 	}
 	return PaneProcess{}, fmt.Errorf("tmux pane process not found for %s", session)
 }
@@ -3800,7 +3800,7 @@ func (c *Client) Commands(ctx context.Context) (map[string]string, error) {
 		}
 		session, isActive := fields[0], fields[1] == "1"
 		if _, seen := commands[session]; !seen || (isActive && !active[session]) {
-			commands[session] = strings.TrimSpace(fields[2])
+			commands[session] = boxedCommand(session, strings.TrimSpace(fields[2]))
 			active[session] = isActive
 		}
 	}

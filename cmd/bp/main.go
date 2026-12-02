@@ -4792,9 +4792,15 @@ func (a *app) remote(args []string) error {
 // moveSessionForUser copies an agent's conversation into the Claude projects
 // root of the user it is reopened as, so --resume finds it there. The
 // original stays where it was; only this copy is written for another user.
+// A conversation that is only under the new user already (an agent started
+// as that user outside bp, so its launch was never recorded) needs no copy.
 func moveSessionForUser(dir, name, resumeID, from, to string, out io.Writer) error {
 	src, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootForUser(from), dir, name, resumeID)
 	if err != nil {
+		if have, haveErr := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootForUser(to), dir, name, resumeID); haveErr == nil {
+			fmt.Fprintf(out, "%s: conversation already with %s: %s\n", name, userLabel(to), have)
+			return nil
+		}
 		return fmt.Errorf("move %s to %s: find its conversation: %w", name, userLabel(to), err)
 	}
 	var owner *bptmux.AgentUser

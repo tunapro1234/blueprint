@@ -2928,6 +2928,9 @@ type OpenOptions struct {
 	// for inspection only.
 	ClaudeAccount   string `json:"claudeAccount,omitempty"`
 	ClaudeConfigDir string `json:"claudeConfigDir,omitempty"`
+	// User is the Unix user the agent runs as; empty means bp's own user
+	// (docs/non-root-agents.md). Its Claude data lives in that user's home.
+	User string `json:"user,omitempty"`
 	// Progress, when set, receives one line per launch step and names what a
 	// slow launch is waiting on, instead of a silent multi-minute wait (#22).
 	Progress func(string) `json:"-"`
@@ -3391,7 +3394,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 		return err
 	}
 	if opts.Resume && !opts.Codex && !opts.Hermes && !opts.OpenCode {
-		path, err := ResolveSessionPath(ClaudeProjectsRoot(), dir, session, opts.ResumeID)
+		path, err := ResolveSessionPath(opts.ProjectsRoot(), dir, session, opts.ResumeID)
 		if err != nil {
 			return err
 		}

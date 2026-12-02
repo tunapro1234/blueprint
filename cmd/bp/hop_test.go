@@ -326,3 +326,14 @@ func TestWaitHopIdleNeedsConsecutiveIdleReads(t *testing.T) {
 		t.Fatalf("a turn that never ends must fail the hop, got %v", err)
 	}
 }
+
+// An agent launched as another Unix user is not hopped: its files belong to
+// that user, who need not exist on the peer.
+func TestHopRefusesAgentLaunchedAsAnotherUser(t *testing.T) {
+	a := &app{}
+	agent := book.Agent{Folder: t.TempDir(), Launch: &bptmux.OpenOptions{User: "area"}}
+	_, err := a.resolveHopAgent("worker", agent, false)
+	if err == nil || !strings.Contains(err.Error(), "runs as user area") {
+		t.Fatalf("hop of a --user agent: %v", err)
+	}
+}

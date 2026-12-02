@@ -126,3 +126,24 @@ func ClaudeProjectDirIn(root, dir string) string {
 	}
 	return filepath.Join(root, mungeProjectPath(dir))
 }
+
+// ClaudeProjectsRootForUser is the Claude projects directory of an agent
+// launched as user: that user's ~/.claude/projects, ClaudeProjectsRoot for ""
+// or bp's own user, and "" when the user is unknown.
+func ClaudeProjectsRootForUser(name string) string {
+	if name == "" {
+		return ClaudeProjectsRoot()
+	}
+	u, err := user.Lookup(name)
+	if err != nil || !filepath.IsAbs(u.HomeDir) {
+		return ""
+	}
+	if u.Uid == strconv.Itoa(os.Getuid()) {
+		return ClaudeProjectsRoot()
+	}
+	return filepath.Join(u.HomeDir, ".claude", "projects")
+}
+
+// ProjectsRoot is where the Claude agent these options launch keeps its
+// sessions.
+func (o OpenOptions) ProjectsRoot() string { return ClaudeProjectsRootForUser(o.User) }

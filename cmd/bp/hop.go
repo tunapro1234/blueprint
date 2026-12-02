@@ -321,6 +321,11 @@ func (a *app) resolveHopAgent(name string, agent book.Agent, includeFiles bool) 
 	if agent.Folder == "" {
 		return hopAgentPlan{}, fmt.Errorf("agent %s has no recorded folder", name)
 	}
+	if agent.Launch != nil && agent.Launch.User != "" {
+		// Its files and conversation belong to a Unix user that need not exist
+		// on the peer, and a hop would reopen it as bp's own user there.
+		return hopAgentPlan{}, fmt.Errorf("agent %s runs as user %s; bp hop does not move agents launched with --user", name, agent.Launch.User)
+	}
 	harness := hopHarness(agent.Launch)
 	spec := hop.AgentSpec{
 		Name: name, Harness: harness,

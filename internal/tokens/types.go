@@ -4,9 +4,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"blueprint/internal/book"
+	bptmux "blueprint/internal/tmux"
 	"blueprint/internal/userhome"
 )
 
@@ -18,14 +21,17 @@ const (
 var istanbul = time.FixedZone("Europe/Istanbul", 3*60*60)
 
 type Config struct {
-	StoreDir       string
-	ClaudeRoot     string
-	CodexRoot      string
-	Agentbooks     []string
-	Now            func() time.Time
-	BudgetBytes    int64
-	HardLimitBytes int64
-	Log            io.Writer
+	StoreDir   string
+	ClaudeRoot string
+	// ClaudeUserRoots are the projects roots of the users agents are
+	// launched as (bp open --user); their transcripts count like ClaudeRoot's.
+	ClaudeUserRoots []string
+	CodexRoot       string
+	Agentbooks      []string
+	Now             func() time.Time
+	BudgetBytes     int64
+	HardLimitBytes  int64
+	Log             io.Writer
 }
 
 func DefaultConfig(stateDir string, agentbooks []string) Config {
@@ -42,7 +48,31 @@ func DefaultConfig(stateDir string, agentbooks []string) Config {
 		config.ClaudeRoot = filepath.Join(home, ".claude", "projects")
 		config.CodexRoot = filepath.Join(home, ".codex", "sessions")
 	}
+	config.ClaudeUserRoots = claudeUserRoots(agentbooks, config.ClaudeRoot)
 	return config
+}
+
+// claudeUserRoots lists the Claude projects roots of the users the agents in
+// agentbooks are launched as, other than own.
+func claudeUserRoots(agentbooks []string, own string) []string {
+	fleet, err := book.LoadFleet(book.Paths(agentbooks))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{own: true, "": true}
+	var roots []string
+	for _, agent := range fleet.Agents {
+		if agent.Launch == nil || agent.Launch.User == "" {
+			continue
+		}
+		root := bptmux.ClaudeProjectsRootForUser(agent.Launch.User)
+		if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	sort.Strings(roots)
+	return roots
 }
 
 func (c Config) normalized() Config {

@@ -50,14 +50,22 @@ func Collect(config Config) (CollectStats, error) {
 	retentionFloor := time.Date(gcNow.Year(), gcNow.Month(), gcNow.Day(), 0, 0, 0, 0, istanbul).AddDate(0, 0, -14)
 
 	var candidates []RawRecord
-	for _, source := range []struct {
-		root string
-		kind string
-	}{
-		{config.ClaudeRoot, "claude"},
-		{config.CodexRoot, "codex"},
-	} {
+	type logSource struct {
+		root  string
+		kind  string
+		other bool // another user's root: unreadable is skipped, not fatal
+	}
+	sources := []logSource{{config.ClaudeRoot, "claude", false}}
+	for _, root := range config.ClaudeUserRoots {
+		sources = append(sources, logSource{root, "claude", true})
+	}
+	sources = append(sources, logSource{config.CodexRoot, "codex", false})
+	for _, source := range sources {
 		files, err := discoverFiles(source.root, source.kind)
+		if err != nil && source.other {
+			fmt.Fprintf(config.Log, "tokens: skipped %s: %v\n", source.root, err)
+			continue
+		}
 		if err != nil {
 			return stats, fmt.Errorf("discover %s logs: %w", source.kind, err)
 		}

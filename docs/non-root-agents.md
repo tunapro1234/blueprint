@@ -6,8 +6,8 @@ stays as it is, messaging works in both directions, and a non-root agent
 cannot pose as another sender.
 
 Status (feature branch, not released):
-- Items 1 and 2 below are implemented, except that `bp tokens` does not yet
-  scan other users' `projects/`.
+- Items 1 and 2 below are implemented; `bp tokens` also counts the
+  `projects/` of every user an agentbook launches an agent as.
 - Item 3 is implemented: `msg`, `wa send`, and `qstat`/`qcancel`/`qclear` on
   the caller's own queue channels (`qstat` also on channels sent to it).
 - Item 4 is implemented: `whoami`, plain `status` and `tree` (no options),

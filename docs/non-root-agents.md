@@ -16,9 +16,12 @@ cannot pose as another sender. Status: design only, nothing implemented.
 
    The launcher is one function chosen by the launch record, so a later
    `systemd-run --uid=<user> --property=ReadWritePaths=<dir> --pty` box per
-   agent can replace `setpriv` without touching anything else; every rule
-   below holds for both, because both leave the harness as the pane's
-   process (the box through `--pty`) or its only child.
+   agent can replace `setpriv`. The one difference: under `systemd-run --pty`
+   the harness runs in its own transient unit, not as a child of the pane's
+   process. bp then names the unit itself (`bp-agent-<name>.service`) and
+   finds the agent's processes, and a caller's identity, through that unit's
+   cgroup instead of the process ancestry. The cgroup is set by root and
+   cannot be changed by the agent, so it is as strong a proof.
    `setpriv` execs, so the pane's process is the harness itself, and
    `PaneProcess`, binding and busy detection stay unchanged. The tmux socket
    directory is 0700 root, so the agent cannot `send-keys`, `capture-pane` or

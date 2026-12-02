@@ -215,3 +215,53 @@ func TestMergeScanKeepsItsMemoryBounded(t *testing.T) {
 		t.Fatalf("the newest keys were dropped: %v", state.MergeSeen[len(state.MergeSeen)-3:])
 	}
 }
+
+// bp's own combined paste carries one envelope per member by design; only a
+// member with two envelopes, or text that does not keep the batch structure,
+// is a merge.
+func TestMergedShapeReadsCombinedPastes(t *testing.T) {
+	known := map[string]bool{"blueprint": true, "server-main": true, "probot-business": true}
+	two := msgq.CombinedText("b452108612.2.aab6b5", "", []string{"[blueprint] design is ready\nsecond line", "[server-main] new skill: wa rules"})
+	glued := two + "\n[probot-business] a message pasted onto the batch"
+	inner := msgq.CombinedText("b1.2.aa", "", []string{"[blueprint] one\n\n[server-main] two glued in one member", "[server-main] fine"})
+	short := strings.Replace(two, "[message 2 of 2, batch b452108612.2.aab6b5]", "", 1)
+	for _, tc := range []struct {
+		name  string
+		text  string
+		alarm bool
+	}{
+		{"combined paste", two, false},
+		{"combined paste as recorded with CR", strings.ReplaceAll(two, "\n", "\r"), false},
+		{"message glued after a combined paste", glued, true},
+		{"member holding two envelopes", inner, true},
+		{"batch header with a missing separator", short, true},
+	} {
+		if got := mergedShape(tc.text, known) != ""; got != tc.alarm {
+			t.Errorf("%s: alarm %v, want %v (%q)", tc.name, got, tc.alarm, mergedShape(tc.text, known))
+		}
+	}
+}
+
+// The record of a pasted delivery is wrapped in Claude Code's paste tags.
+func TestMergedShapeSeesThroughPasteTags(t *testing.T) {
+	known := map[string]bool{"blueprint": true, "server-main": true, "probot-business": true}
+	wrap := func(text string) string {
+		return "\n\n<pasted_content id=\"5e55\">\n" + text + "\n</pasted_content id=\"5e55\">\n"
+	}
+	two := msgq.CombinedText("b452108612.2.aab6b5", "", []string{"[blueprint] design is ready", "[server-main] new skill"})
+	if shape := mergedShape(wrap(two), known); shape != "" {
+		t.Fatalf("wrapped combined paste: %q", shape)
+	}
+	if shape := mergedShape(wrap("t-business] BUSINESS → OUTREACH"), known); shape == "" {
+		t.Fatal("a torn envelope inside paste tags went unseen")
+	}
+	if shape := mergedShape(wrap("[blueprint] one\n\n[server-main] two"), known); shape == "" {
+		t.Fatal("two envelopes inside paste tags went unseen")
+	}
+	data, err := os.ReadFile(os.Getenv("BP_MERGE_RECORD"))
+	if err == nil {
+		if shape := mergedShape(string(data), known); shape != "" {
+			t.Fatalf("recorded batch: %q", shape)
+		}
+	}
+}

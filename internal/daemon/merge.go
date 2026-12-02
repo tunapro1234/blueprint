@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,7 +94,8 @@ func mergedShape(text string, known map[string]bool) string {
 	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	// A leading newline is part of the measured damage rather than a reason to look
 	// elsewhere: the record began "\nt-business] ...".
-	body := strings.TrimLeft(normalized, "\n")
+	body := unwrapPaste(strings.TrimLeft(normalized, "\n"))
+	normalized = body
 	first := body
 	if index := strings.IndexByte(body, '\n'); index >= 0 {
 		first = body[:index]
@@ -109,8 +111,52 @@ func mergedShape(text string, known map[string]bool) string {
 	// its reader to silence it, which is worse than a silent detector. The real
 	// merge class is not lost: a paste race clips or interleaves (shape one), and
 	// a raw two-message merge carries no separator line between the envelopes.
+	if members, ok := batchMembers(body); ok {
+		// bp's own combined paste (msgq batch.go): one envelope per member is
+		// the design, not a merge (2026-12-02: a two-member batch to
+		// server-main was reported as merged). Each member is still held to
+		// one envelope, and the header itself carries none.
+		for _, member := range members {
+			if envelopeCount(member, known) >= 2 {
+				return "two [sender] envelopes in one member of a combined paste"
+			}
+		}
+		return ""
+	}
+	if envelopeCount(normalized, known) >= 2 {
+		return "two [sender] envelopes in one record"
+	}
+	return ""
+}
+
+var (
+	pasteOpen  = regexp.MustCompile(`^<pasted_content id="([^"]*)">$`)
+	pasteClose = regexp.MustCompile(`^</pasted_content id="([^"]*)">$`)
+)
+
+// unwrapPaste removes the tags Claude Code records around a pasted prompt
+// (Claude Code 2.1.33x: "<pasted_content id=\"5e55\">" on its own line, the
+// paste, then the closing tag with the same id). Without this the first line
+// of every pasted delivery is the tag, which hid both a torn envelope and a
+// combined paste's header.
+func unwrapPaste(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) < 2 {
+		return text
+	}
+	open := pasteOpen.FindStringSubmatch(strings.TrimSpace(lines[0]))
+	close := pasteClose.FindStringSubmatch(strings.TrimSpace(lines[len(lines)-1]))
+	if open == nil || close == nil || open[1] != close[1] {
+		return text
+	}
+	return strings.Join(lines[1:len(lines)-1], "\n")
+}
+
+// envelopeCount counts known-sender envelopes at line starts, stopping at the
+// first quotation marker.
+func envelopeCount(text string, known map[string]bool) int {
 	count := 0
-	for _, line := range strings.Split(normalized, "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if quoteSeparator.MatchString(line) {
 			break
 		}
@@ -118,10 +164,56 @@ func mergedShape(text string, known map[string]bool) string {
 			count++
 		}
 	}
-	if count >= 2 {
-		return "two [sender] envelopes in one record"
+	return count
+}
+
+var (
+	batchHeaderLine    = regexp.MustCompile(`^\[batch (\S+): (\d+) messages delivered together[^\]\n]*\]$`)
+	batchSeparatorLine = regexp.MustCompile(`^\[message (\d+) of (\d+), batch (\S+)\]$`)
+)
+
+// batchMembers splits a record that is one whole combined paste into its
+// members' texts. It accepts only the exact structure bp writes: the header
+// as the first line, then separators 1..n of the same batch, in order, with
+// nothing but blank lines between the header and the first separator. Any
+// other text is not a combined paste and is judged as one record.
+func batchMembers(text string) ([]string, bool) {
+	lines := strings.Split(text, "\n")
+	header := batchHeaderLine.FindStringSubmatch(strings.TrimSpace(lines[0]))
+	if header == nil {
+		return nil, false
 	}
-	return ""
+	id, n := header[1], header[2]
+	var members []string
+	next, started := 1, false
+	var b strings.Builder
+	for _, line := range lines[1:] {
+		if sep := batchSeparatorLine.FindStringSubmatch(strings.TrimSpace(line)); sep != nil && sep[3] == id && sep[2] == n && sep[1] == strconv.Itoa(next) {
+			if started {
+				members = append(members, b.String())
+				b.Reset()
+			}
+			started = true
+			next++
+			continue
+		}
+		if !started {
+			if strings.TrimSpace(line) != "" {
+				return nil, false
+			}
+			continue
+		}
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	if !started {
+		return nil, false
+	}
+	members = append(members, b.String())
+	if strconv.Itoa(len(members)) != n {
+		return nil, false
+	}
+	return members, true
 }
 
 // quoteSeparator marks the start of quoted material: a horizontal rule of three

@@ -13,7 +13,11 @@ Status (feature branch, not released):
 - Item 4 is implemented: `whoami`, plain `status` and `tree` (no options),
   `peek` of the caller and its descendants, and the CLI switch. `q` is not
   offered.
-- Items 5 and 6 are not started.
+- Item 6: unit tests, plus an E2E in `scripts/test_local_cli.py` that runs
+  only as root with `BP_TEST_AGENT_USER=<a member of bp-agents>` (a real
+  daemon, an isolated tmux server, a pane dropped to that user; checks the
+  stamped sender and the refusals). A run with a real Claude as that user is
+  still to do. Item 5 is not started.
 
 The socket is off unless the config turns it on:
 

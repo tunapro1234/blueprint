@@ -1918,6 +1918,76 @@ class LocalCLITest(unittest.TestCase):
         # the whole receipt for "unverified" (sender_evidence can contain it).
         self.assertTrue(is_verified_delivery(record.get("status", "")), record)
 
+    @unittest.skipUnless(os.geteuid() == 0 and os.environ.get("BP_TEST_AGENT_USER"),
+                         "needs root and BP_TEST_AGENT_USER naming a member of bp-agents")
+    def test_agent_launched_as_another_user_talks_through_the_agent_socket(self):
+        # docs/non-root-agents.md: a process of another user, inside an agent's
+        # pane, gets its sender stamped by the daemon from peer credentials;
+        # --from, slash commands and other agents' panes are refused, and the
+        # same user outside any pane is refused too.
+        import pwd
+        user = pwd.getpwnam(os.environ["BP_TEST_AGENT_USER"])
+        for folder in [self.root, self.bin, Path(self.build.name)]:
+            os.chmod(folder, 0o755)
+        home = self.root / ".blueprint"
+        home.mkdir(exist_ok=True)
+        run = self.root / "run"
+        run.mkdir()
+        os.chmod(run, 0o755)
+        work = self.root / "work"
+        work.mkdir()
+        os.chown(work, user.pw_uid, user.pw_gid)
+        sock = run / "agent.sock"
+        (home / "config.json").write_text(json.dumps({"updateCheck": False, "agentSocket": {"enabled": True, "path": str(sock)}}))
+        (home / "agentbook.json").write_text(json.dumps({"agents": [
+            {"name": "e2e-root", "folder": str(work)},
+            {"name": "e2e-user", "folder": str(work), "parent": "e2e-root", "status": "open", "launch": {"user": user.pw_name}},
+            {"name": "e2e-peer", "folder": str(work), "parent": "e2e-root", "status": "closed"},
+        ]}))
+        log = open(self.root / "daemon.log", "w")
+        daemon = subprocess.Popen([self.binary, "daemon"], env=self.env, stdout=log, stderr=subprocess.STDOUT)
+        def stop():
+            daemon.terminate()
+            daemon.wait(timeout=10)
+            log.close()
+        self.addCleanup(stop)
+        for _ in range(100):
+            if sock.exists():
+                break
+            time.sleep(0.1)
+        self.assertTrue(sock.exists(), (self.root / "daemon.log").read_text())
+        script = self.root / "agent.sh"
+        script.write_text("\n".join([
+            "#!/bin/sh",
+            "echo '== whoami'; bp whoami",
+            "echo '== forged'; bp msg e2e-peer '[e2e-root] forged order'",
+            "echo '== from'; bp msg --from e2e-root e2e-peer x",
+            "echo '== slash'; bp msg e2e-peer /exit",
+            "echo '== peek'; bp peek e2e-root",
+            "echo '== close'; bp close e2e-peer",
+            "echo DONE", ""]))
+        script.chmod(0o755)
+        out = work / "out.txt"
+        drop = ["setpriv", "--reuid=" + str(user.pw_uid), "--regid=" + str(user.pw_gid), "--init-groups", "--reset-env",
+                "env", "PATH=" + str(self.bin) + ":/usr/bin:/bin", "BP_HOME=" + str(home), "BP_NO_UPDATE_CHECK=1"]
+        inner = " ".join(drop) + " sh -c '" + str(script) + " > " + str(out) + " 2>&1; sleep 30'"
+        subprocess.run([str(self.bin / "tmux"), "new-session", "-d", "-s", "e2e-user", inner], env=self.env, check=True)
+        for _ in range(300):
+            if out.exists() and "DONE" in out.read_text():
+                break
+            time.sleep(0.1)
+        text = out.read_text()
+        self.assertIn('"Label":"e2e-user"', text)
+        self.assertIn("RESULT=queued", text)
+        self.assertIn("--from is not available over the agent socket", text)
+        self.assertIn("slash commands are not available", text)
+        self.assertIn("shows e2e-user and the agents below it only", text)
+        self.assertIn("bp close needs bp's own user", text)
+        pending = [json.loads(line) for line in (home / "state" / "pending" / "e2e-peer.jsonl").read_text().splitlines()]
+        self.assertEqual([(p["from"], p["text"]) for p in pending], [("e2e-user", "[e2e-root] forged order")])
+        outside = subprocess.run(drop + ["bp", "msg", "e2e-peer", "outside"], cwd="/", capture_output=True, text=True)
+        self.assertIn("is not running inside an agent's pane", outside.stderr)
+
     def test_vim_bracketed_delivery_in_real_tmux(self):
         for cli in ["codex", "claude"]:
             shutil.copyfile(self.fake_tui, self.bin / cli)

@@ -989,7 +989,6 @@ func (s *Service) busySanity(ctx context.Context, monitor bool) error {
 	// no samples: the loop goes quiet rather than guessing, which is the only safe
 	// direction for a watchdog.
 	fleet, _ := book.LoadFleet(book.Paths(s.config.Agentbooks))
-	projects := bptmux.ClaudeProjectsRoot()
 	hashes := make(map[string]string, len(sessions))
 	observations := make([]paneObservation, 0, len(sessions))
 	// busyBy carries each agent pane's busy verdict out of the sweep for the
@@ -1032,7 +1031,7 @@ func (s *Service) busySanity(ctx context.Context, monitor bool) error {
 		if !isAgent {
 			observation.Binary = paneAgentBinary(process.PID)
 		} else if observation.ClaudePane {
-			observation.SessionFound = claudeSessionResolvable(projects, cache.FolderPath(observation.Folder), process.PID, session)
+			observation.SessionFound = claudeSessionResolvable(bptmux.ClaudeProjectsRootFor(process.PID), cache.FolderPath(observation.Folder), process.PID, session)
 		}
 		observations = append(observations, observation)
 		if !isAgent {

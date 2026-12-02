@@ -504,7 +504,7 @@ func (a *app) renamePaneWithTranscript(fleet book.Fleet, session, name, transcri
 		fmt.Fprintf(a.err, "         check it with: bp status\n")
 		return nil
 	}
-	if !a.awaitTranscriptTitle(folders, session, name) {
+	if !a.awaitTranscriptTitle(book.ClaudeProjectsRootOf(fleet.Agents[session]), folders, session, name) {
 		return fmt.Errorf("the agent did not retitle its transcript to %q within %s", name, renamePollInterval*renamePollAttempts)
 	}
 	return nil
@@ -562,8 +562,7 @@ func (a *app) awaitTranscriptPath(path, name string) bool {
 // question bp status itself asks: does any transcript in the folder now carry
 // the new name. The precise check is preferred whenever it is available, because
 // a folder can hold a stale transcript from an agent that used to have this name.
-func (a *app) awaitTranscriptTitle(folders []string, old, name string) bool {
-	root := bptmux.ClaudeProjectsRoot()
+func (a *app) awaitTranscriptTitle(root string, folders []string, old, name string) bool {
 	var paths []string
 	for _, folder := range folders {
 		if path, ok := bptmux.ResumeSessionPath(root, folder, old); ok {

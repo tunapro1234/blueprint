@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"blueprint/internal/book"
-	bptmux "blueprint/internal/tmux"
 )
 
 // --- merge-sanity: did the agent receive ONE message, or two glued together? --
@@ -275,7 +274,7 @@ func (s *Service) mergeScan(sessions []string, state *busySanityState, now time.
 		if folder == "" {
 			continue
 		}
-		for _, record := range book.RecentUserTexts(bptmux.ClaudeProjectsRoot(), folder, session, since) {
+		for _, record := range book.RecentUserTexts(book.ClaudeProjectsRootOf(fleet.Agents[session]), folder, session, since) {
 			shape := mergedShape(record.Text, known)
 			if shape == "" {
 				continue

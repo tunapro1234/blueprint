@@ -626,3 +626,14 @@ func DeliveryBindingProbe(paths []string) func(string) string {
 		return state.Runtime + ":" + a.ThreadID + ":" + strconv.Itoa(process.PID)
 	}
 }
+
+// ClaudeProjectsRootOf is where an agent's Claude sessions live by its launch
+// record, open or closed: its launch user's home for an agent launched with
+// --user, bp's own projects root otherwise. A running agent's binding reads
+// its live process instead (bptmux.ClaudeProjectsRootFor).
+func ClaudeProjectsRootOf(agent Agent) string {
+	if agent.Launch != nil {
+		return agent.Launch.ProjectsRoot()
+	}
+	return bptmux.ClaudeProjectsRoot()
+}

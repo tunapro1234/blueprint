@@ -184,7 +184,7 @@ func historyEntriesForAgent(agent book.Agent, keep int) ([]historyEntry, error) 
 }
 
 func claudeHistoryEntries(agent book.Agent, keep int) ([]historyEntry, error) {
-	directory := bptmux.ClaudeProjectDir(book.FirstPath(agent.Folder))
+	directory := bptmux.ClaudeProjectDirIn(book.ClaudeProjectsRootOf(agent), book.FirstPath(agent.Folder))
 	files, err := os.ReadDir(directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

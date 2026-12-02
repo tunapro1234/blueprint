@@ -1792,7 +1792,7 @@ func (a *app) open(args []string) error {
 		}
 	}
 	if !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.Resume {
-		path, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRoot(), dir, name, opts.ResumeID)
+		path, err := bptmux.ResolveSessionPath(opts.ProjectsRoot(), dir, name, opts.ResumeID)
 		if err != nil {
 			return err
 		}
@@ -1911,7 +1911,7 @@ func (a *app) open(args []string) error {
 	if !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.ResumeID == "" {
 		if process, err := a.tmux.PaneProcess(a.ctx, name); err == nil {
 			if id, err := bptmux.ClaudeProcessSession(process.PID, dir); err == nil && id != "" {
-				if _, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRoot(), dir, name, id); err == nil {
+				if _, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootFor(process.PID), dir, name, id); err == nil {
 					opts.ResumeID = id
 				}
 			}
@@ -2265,7 +2265,7 @@ func (a *app) readCache(folders map[string]string) map[string]bpcache.State {
 			states[name] = state
 			continue
 		}
-		states[name] = bpcache.Read(bptmux.ClaudeProjectsRoot(), folder, name)
+		states[name] = bpcache.Read(book.ClaudeProjectsRootOf(agent), folder, name)
 	}
 	return states
 }

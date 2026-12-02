@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -60,5 +61,29 @@ func TestClaudeProjectsRootFollowsTheProcessUser(t *testing.T) {
 		if got := claudeProjectsRootFor(proc, pid, 0, own, home); got != want {
 			t.Errorf("pid %d: %q, want %q", pid, got, want)
 		}
+	}
+}
+
+// A launch record's user picks where that agent's sessions live: bp's own
+// root for no user or bp's own, the user's home for another, nothing for an
+// unknown user.
+func TestClaudeProjectsRootForUser(t *testing.T) {
+	if got := (OpenOptions{}).ProjectsRoot(); got != ClaudeProjectsRoot() {
+		t.Fatalf("no user: %q", got)
+	}
+	if self, err := user.Current(); err == nil {
+		if got := ClaudeProjectsRootForUser(self.Username); got != ClaudeProjectsRoot() {
+			t.Fatalf("own user: %q", got)
+		}
+	}
+	if got := ClaudeProjectsRootForUser("bp-no-such-user-for-tests"); got != "" {
+		t.Fatalf("unknown user: %q", got)
+	}
+	other, err := user.Lookup("nobody")
+	if err != nil || other.Uid == strconv.Itoa(os.Getuid()) || !filepath.IsAbs(other.HomeDir) {
+		t.Skip("no separate user named nobody here")
+	}
+	if got := (OpenOptions{User: "nobody"}).ProjectsRoot(); got != filepath.Join(other.HomeDir, ".claude", "projects") {
+		t.Fatalf("other user: %q", got)
 	}
 }

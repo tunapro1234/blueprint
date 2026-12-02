@@ -27,7 +27,7 @@ func TestOpenClaudeSwitchReplacesCodexLaunchAndUsesExactResume(t *testing.T) {
 			if e := os.WriteFile(filepath.Join(project, id+".jsonl"), []byte("{\"type\":\"custom-title\",\"customTitle\":\"ghost\"}\n"), 0600); e != nil {
 				t.Fatal(e)
 			}
-			client, _, _ := openTestTmux(t, bookPath, "bypass permissions", false)
+			client, _, _ := openTestTmux(t, bookPath, "bypass permissions on", false)
 			a := openTestApp(t, bookPath, client)
 			alias := filepath.Join(t.TempDir(), "project-link")
 			if err := os.Symlink(dir, alias); err != nil {
@@ -58,7 +58,7 @@ func TestOpenMissingClaudeResumeNeverCreatesFreshConversation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	bookPath := openTestBook(t, dir, "closed")
-	client, session, _ := openTestTmux(t, bookPath, "bypass permissions", false)
+	client, session, _ := openTestTmux(t, bookPath, "bypass permissions on", false)
 	a := openTestApp(t, bookPath, client)
 	if e := a.open([]string{"ghost", dir, "--claude", "--resume"}); e == nil {
 		t.Fatal("missing resume opened fresh session")

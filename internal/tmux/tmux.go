@@ -3659,7 +3659,11 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 					c.Sleep(2 * time.Second)
 					continue
 				}
-				if strings.Contains(lower, "bypass permissions") || strings.Contains(pane, "-- INSERT --") {
+				// The composer footer ("⏵⏵ bypass permissions on"), not any
+				// mention: the env warning banner ("... in bypass permissions
+				// mode ...") and a new user's first bypass consent screen
+				// ("Bypass Permissions mode") are drawn before the composer.
+				if strings.Contains(lower, "bypass permissions on") || strings.Contains(pane, "-- INSERT --") {
 					ready = true
 					break
 				}

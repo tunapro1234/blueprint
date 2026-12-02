@@ -27,7 +27,7 @@ func doctorTestTmux(t *testing.T, live bool) {
 		"list-sessions) if [ \"$LIVE\" = 1 ]; then echo agent; fi; exit 0 ;;\n" +
 		"has-session) if [ \"$LIVE\" = 1 ] && [ \"$3\" = =agent ]; then exit 0; fi; exit 1 ;;\n" +
 		"list-panes) printf '1\\tclaude\\t42\\n' ;;\n" +
-		"capture-pane) printf 'bypass permissions\\n' ;;\n" +
+		"capture-pane) printf 'bypass permissions on\\n' ;;\n" +
 		"show-options) exit 1 ;;\n" +
 		"*) exit 0 ;;\n" +
 		"esac\n"

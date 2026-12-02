@@ -22,7 +22,7 @@ func TestOpenUserRefusals(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		bookPath := openTestBook(t, dir, "closed")
-		tmux, calls, _ := issueTmux(t, "bypass permissions\n", false)
+		tmux, calls, _ := issueTmux(t, "bypass permissions on\n", false)
 		a := issueApp(t, bookPath, filepath.Join(t.TempDir(), "state"), tmux)
 		err := a.open(append([]string{"ghost", dir}, tc.args...))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

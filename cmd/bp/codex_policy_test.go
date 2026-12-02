@@ -15,7 +15,7 @@ import (
 func TestCodexPolicyDefaultsUnflaggedOpenToClaude(t *testing.T) {
 	dir := t.TempDir()
 	bookPath := openTestBook(t, dir, "closed")
-	tmux, _, _ := openTestTmux(t, bookPath, "bypass permissions", false)
+	tmux, _, _ := openTestTmux(t, bookPath, "bypass permissions on", false)
 	a := openTestApp(t, bookPath, tmux)
 	a.config.Codex = &bpconfig.CodexConfig{Disabled: true}
 

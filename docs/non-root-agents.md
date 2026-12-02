@@ -209,7 +209,10 @@ before any pilot: without it the agent cannot reply.
 1. The OS side creates the area user and group, adds the user to
    `bp-agents`, chowns the area's folders, installs Claude Code as that
    user (native installer, so it lands in `~/.local/bin`) and does the
-   Claude login as that user.
+   Claude login as that user. If the area's agents run with
+   `--dangerously-skip-permissions`, it also starts `claude` once with that
+   flag as the user and accepts the consent screen: bp never answers it,
+   and `bp open` fails with the pane shown until it is accepted.
 2. Close bp's state to other users (`chmod o-rwx` on the state directory
    and the agentbooks; `bp doctor` names them). Release with 1 to 6; run
    `bp doctor` on the new checks.

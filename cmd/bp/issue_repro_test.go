@@ -155,7 +155,7 @@ func TestIssue10_OpenClaudeUsesManagedLaunchAndObserver(t *testing.T) {
 		{"name": "server-main", "folder": dir, "status": "open"},
 		{"name": "ghost", "folder": dir, "parent": "server-main", "status": "closed"},
 	})
-	tmux, log, _ := issueTmux(t, "bypass permissions\n", false)
+	tmux, log, _ := issueTmux(t, "bypass permissions on\n", false)
 	a := issueApp(t, path, filepath.Join(dir, "state"), tmux)
 	if err := a.open([]string{"ghost", dir, "--claude", "--no-prompt"}); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestIssue13_OpenAppliesTheBpBarToItsSession(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "agentbook.json")
 	issueWriteBook(t, path, []map[string]any{{"name": "ghost", "folder": dir, "status": "closed"}})
-	tmux, log, _ := issueTmux(t, "bypass permissions\n", false)
+	tmux, log, _ := issueTmux(t, "bypass permissions on\n", false)
 	a := issueApp(t, path, filepath.Join(dir, "state"), tmux)
 	if err := a.open([]string{"ghost", dir, "--claude", "--no-prompt"}); err != nil {
 		t.Fatal(err)

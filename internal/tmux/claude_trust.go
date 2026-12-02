@@ -34,7 +34,7 @@ func claudeTrustModal(pane, dir string) claudeTrustAction {
 		if isComposerBorder(line) && header < 0 {
 			continue
 		}
-		if isComposerBorder(line) || strings.Contains(line, "bypass permissions") || strings.Contains(line, "-- INSERT --") {
+		if isComposerBorder(line) || strings.Contains(line, "bypass permissions on") || strings.Contains(line, "-- INSERT --") {
 			return claudeTrustNone
 		}
 		selected := strings.HasPrefix(line, "❯")

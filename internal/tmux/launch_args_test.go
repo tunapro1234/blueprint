@@ -26,7 +26,7 @@ func TestOpenPassesRecordedArgsAfterBinaryWithoutDuplicates(t *testing.T) {
 	if !strings.Contains(launch, want) {
 		t.Fatalf("launch=%q want %q", launch, want)
 	}
-	h = &launchHarness{capture: "bypass permissions\n"}
+	h = &launchHarness{capture: "bypass permissions on\n"}
 	if err := h.client().Open(context.Background(), "claude-main", "/work", OpenOptions{NoPrompt: true, Args: []string{"--dangerously-skip-permissions", "--model", "opus"}}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestRemoteFreshAndLocalCodexResumeKeepBypassBehavior(t *testing.T) {
 }
 
 func TestDirectLaunchBypassesInteractiveShellAliases(t *testing.T) {
-	h := &launchHarness{capture: "bypass permissions\n"}
+	h := &launchHarness{capture: "bypass permissions on\n"}
 	if err := h.client().Open(context.Background(), "agent", "/work", OpenOptions{
 		NoPrompt: true,
 		Args:     []string{"--model", "opus"},
@@ -230,7 +230,7 @@ func TestClaudeResumeDoesNotRepeatRecordedPermissionFlag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(transcriptDir, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := &launchHarness{capture: "bypass permissions\n"}
+	h := &launchHarness{capture: "bypass permissions on\n"}
 	opts := OpenOptions{
 		Resume: true, ResumeID: id, NoPrompt: true,
 		Args: []string{"--dangerously-skip-permissions", "--model", "opus"},
@@ -253,7 +253,7 @@ func TestClaudeResumeDoesNotRepeatRecordedPermissionFlag(t *testing.T) {
 // updates the bridge only while it is attached, and a resumed session's
 // reattached bridge ignores --name, so the rename must follow /remote-control.
 func TestClaudeOpenRenamesAfterRemoteControl(t *testing.T) {
-	h := &launchHarness{capture: "bypass permissions\n"}
+	h := &launchHarness{capture: "bypass permissions on\n"}
 	client := h.client()
 	inner := client.exec
 	var sent []string
@@ -278,7 +278,7 @@ func TestClaudeOpenRenamesAfterRemoteControl(t *testing.T) {
 }
 
 func TestClaudeOpenSkipsRemoteControlByDefault(t *testing.T) {
-	h := &launchHarness{capture: "bypass permissions\n"}
+	h := &launchHarness{capture: "bypass permissions on\n"}
 	client := h.client()
 	inner := client.exec
 	var sent []string

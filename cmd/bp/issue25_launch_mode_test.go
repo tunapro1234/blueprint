@@ -30,7 +30,7 @@ func TestIssue25_ReopenReplaysRecordedNativeFlags(t *testing.T) {
 	if err := os.WriteFile(bookPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client, calls := launchLogTmux(t, false, "bypass permissions")
+	client, calls := launchLogTmux(t, false, "bypass permissions on")
 	a := openTestApp(t, bookPath, client)
 	if err := a.open([]string{"ghost", dir, "--resume"}); err != nil {
 		t.Fatal(err)

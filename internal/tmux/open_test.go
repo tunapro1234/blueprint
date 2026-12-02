@@ -41,7 +41,7 @@ func openClient(h *openHarness) *Client {
 			if h.capture != "" {
 				return []byte(h.capture), nil
 			}
-			return []byte("bypass permissions\n"), nil
+			return []byte("bypass permissions on\n"), nil
 		default:
 			return nil, nil
 		}

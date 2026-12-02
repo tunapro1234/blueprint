@@ -44,7 +44,7 @@ func launchLogTmux(t *testing.T, exists bool, pane string) (*bptmux.Client, func
 func TestIssue10_ClaudeOpenUsesManagedLauncher(t *testing.T) {
 	dir := t.TempDir()
 	bookPath := openTestBook(t, dir, "closed")
-	client, calls := launchLogTmux(t, false, "bypass permissions")
+	client, calls := launchLogTmux(t, false, "bypass permissions on")
 	a := openTestApp(t, bookPath, client)
 	if err := a.open([]string{"ghost", dir, "--claude", "--no-prompt"}); err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestIssue10_ClaudeOpenUsesManagedLauncher(t *testing.T) {
 func TestIssue13_OpenAppliesBarToExistingSession(t *testing.T) {
 	dir := t.TempDir()
 	bookPath := openTestBook(t, dir, "closed")
-	client, calls := launchLogTmux(t, true, "bypass permissions")
+	client, calls := launchLogTmux(t, true, "bypass permissions on")
 	a := openTestApp(t, bookPath, client)
 	if err := a.open([]string{"ghost", dir, "--claude", "--no-prompt"}); err != nil {
 		t.Fatal(err)

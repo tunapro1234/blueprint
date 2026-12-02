@@ -88,7 +88,7 @@ func TestOpenAsUserWrapsTheHarness(t *testing.T) {
 	lookupLaunchUser = func(name string) (AgentUser, error) { return probe, nil }
 	checkLaunchUser = func(context.Context, AgentUser, string) error { return nil }
 
-	h := &launchHarness{capture: "bypass permissions\n"}
+	h := &launchHarness{capture: "bypass permissions on\n"}
 	if err := h.client().Open(context.Background(), "area-w", "/work", OpenOptions{User: "probe", NoPrompt: true}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestOpenAsUserWrapsTheHarness(t *testing.T) {
 	}
 
 	checkLaunchUser = func(context.Context, AgentUser, string) error { return errors.New("probe cannot write /work") }
-	h = &launchHarness{capture: "bypass permissions\n"}
+	h = &launchHarness{capture: "bypass permissions on\n"}
 	if err := h.client().Open(context.Background(), "area-w", "/work", OpenOptions{User: "probe", NoPrompt: true}, nil); err == nil || !strings.Contains(err.Error(), "cannot write") {
 		t.Fatalf("failed probe: %v", err)
 	}

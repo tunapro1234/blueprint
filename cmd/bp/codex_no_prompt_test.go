@@ -77,7 +77,7 @@ func TestResumeCodexNoPromptIsAccepted(t *testing.T) {
 func TestClaudeNoPromptIsAccepted(t *testing.T) {
 	dir := t.TempDir()
 	bookPath := openTestBook(t, dir, "closed")
-	tmux, _, _ := openTestTmux(t, bookPath, "bypass permissions", false)
+	tmux, _, _ := openTestTmux(t, bookPath, "bypass permissions on", false)
 	a := openTestApp(t, bookPath, tmux)
 
 	if err := a.open([]string{"ghost", dir, "--claude", "--no-prompt"}); err != nil {

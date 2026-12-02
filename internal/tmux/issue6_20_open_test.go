@@ -102,7 +102,7 @@ func TestIssue06_TimeoutKeepsPreexistingSession(t *testing.T) {
 // Issue #20: a managed pane left as "Pane is dead" (remain-on-exit) after the
 // harness exits could not be re-entered: open saw command "bp" and refused.
 func TestIssue20_OpenRespawnsDeadPaneInPlace(t *testing.T) {
-	h := &launchHarness{exists: true, dead: true, capture: "bypass permissions\n"}
+	h := &launchHarness{exists: true, dead: true, capture: "bypass permissions on\n"}
 	var warnings []string
 	err := h.client().Open(context.Background(), "main", "/work", OpenOptions{NoPrompt: true}, func(s string) { warnings = append(warnings, s) })
 	if err != nil {
@@ -119,5 +119,21 @@ func TestIssue20_OpenRespawnsDeadPaneInPlace(t *testing.T) {
 	}
 	if !launched {
 		t.Fatalf("harness not launched into respawned pane: %v", h.calls)
+	}
+}
+
+// A pane that mentions bypass permissions without the composer footer is not
+// ready: the env warning banner and a new user's first bypass consent screen
+// are drawn before the composer, and pasting the prompt there would answer
+// the consent screen or land nowhere.
+func TestOpenWaitsForTheComposerFooterNotABannerMention(t *testing.T) {
+	for name, pane := range map[string]string{
+		"env banner": "⚠ CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS is set, so dangerous rm commands can run without a prompt in bypass permissions mode once managed settings have loaded.\n",
+		"consent":    "WARNING: Claude Code running in Bypass Permissions mode\n❯ 1. No, exit\n  2. Yes, I accept\nEnter to confirm · Esc to cancel\n",
+	} {
+		h := &launchHarness{capture: pane}
+		if err := h.client().Open(context.Background(), "agent", "/work", OpenOptions{NoPrompt: true}, nil); err == nil {
+			t.Fatalf("%s: open called the pane ready", name)
+		}
 	}
 }

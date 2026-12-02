@@ -65,7 +65,7 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 			state.Runtime, a.Reason = "claude", bindErr.Error()
 		} else {
 			started, _ := processStartedAt(process.PID)
-			state = claudeRuntimeBoundSince(agent, a, id, started)
+			state = claudeRuntimeBoundIn(agent, a, id, started, bptmux.ClaudeProjectsRootFor(process.PID))
 		}
 	} else {
 		state.Runtime = process.Command
@@ -510,6 +510,13 @@ const processStartSlack = 2 * time.Second
 // claudeRuntimeBoundSince is claudeRuntimeBound for a Claude process started
 // at started (zero when unknown).
 func claudeRuntimeBoundSince(agent Agent, a *cache.Activity, liveID string, started time.Time) cache.State {
+	return claudeRuntimeBoundIn(agent, a, liveID, started, bptmux.ClaudeProjectsRoot())
+}
+
+// claudeRuntimeBoundIn reads the session under projects, the projects root of
+// the agent's own Claude process (bptmux.ClaudeProjectsRootFor): bp's own for
+// an agent running as bp's user, that user's for an agent launched as another.
+func claudeRuntimeBoundIn(agent Agent, a *cache.Activity, liveID string, started time.Time, projects string) cache.State {
 	state := cache.State{LastHumanAge: -1, Runtime: "claude"}
 	id, binding := launchThread(agent, false), "claude-session-name"
 	if liveID != "" {
@@ -518,9 +525,9 @@ func claudeRuntimeBoundSince(agent Agent, a *cache.Activity, liveID string, star
 	var path string
 	var err error
 	if liveID != "" {
-		path, err = bptmux.ClaudeSessionPathForID(bptmux.ClaudeProjectsRoot(), FirstPath(agent.Folder), liveID)
+		path, err = bptmux.ClaudeSessionPathForID(projects, FirstPath(agent.Folder), liveID)
 	} else {
-		path, err = bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRoot(), FirstPath(agent.Folder), agent.Name, id)
+		path, err = bptmux.ResolveSessionPath(projects, FirstPath(agent.Folder), agent.Name, id)
 	}
 	if err != nil && liveID != "" && errors.Is(err, os.ErrNotExist) {
 		// The process names its own session, but Claude Code writes the
@@ -530,7 +537,7 @@ func claudeRuntimeBoundSince(agent Agent, a *cache.Activity, liveID string, star
 		// for 74 minutes because the file the first message creates was
 		// missing).
 		a.ThreadID, a.Binding = liveID, binding
-		a.TranscriptPath = filepath.Join(bptmux.ClaudeProjectDir(FirstPath(agent.Folder)), liveID+".jsonl")
+		a.TranscriptPath = filepath.Join(bptmux.ClaudeProjectDirIn(projects, FirstPath(agent.Folder)), liveID+".jsonl")
 		a.Reason = reasonNoTranscriptYet
 		return state
 	}

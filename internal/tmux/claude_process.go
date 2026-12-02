@@ -14,7 +14,7 @@ import (
 // No environment identity or newest-file selection; inaccessible old clients
 // may still use an explicit pin or a unique title at the caller.
 func ClaudeProcessSession(panePID int, folder string) (string, error) {
-	root := ClaudeProjectsRoot()
+	root := ClaudeProjectsRootFor(panePID)
 	if root == "" {
 		return "", ErrClaudeHomeUnknown
 	}

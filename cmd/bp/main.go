@@ -1775,9 +1775,24 @@ func (a *app) open(args []string) error {
 				}
 				fmt.Fprintf(a.out, "%s: Claude account binding recorded; the running agent keeps its account until it is reopened\n", name)
 			}
-			// Nothing to launch — but explicit --parent/--role is a correction
-			// of the agentbook entry, so it still applies to a running agent.
-			if reg.Parent != "" || reg.Role != "" || reg.UpdateLifetime {
+			// An explicit --user/--no-user names who the running agent runs
+			// as (it was started outside bp, e.g. in its box by the system
+			// side); it is recorded so later reopens and restarts keep it, but
+			// only when the running process really is that user.
+			if userChosen {
+				if perr != nil {
+					return fmt.Errorf("%s: cannot read its pane's process, so --user is not recorded: %w", name, perr)
+				}
+				if err := checkRunningUser(process.PID, opts.User); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				launch := opts
+				reg.Launch = &launch
+			}
+			// Nothing to launch — but explicit --parent/--role/--user is a
+			// correction of the agentbook entry, so it still applies to a
+			// running agent.
+			if reg.Parent != "" || reg.Role != "" || reg.UpdateLifetime || reg.Launch != nil {
 				reg.Sender = a.sender()
 				if err := book.SetStatus(a.config.Agentbooks, name, "open", dir, reg); err != nil {
 					return err
@@ -1785,16 +1800,18 @@ func (a *app) open(args []string) error {
 				fmt.Fprintf(a.out, "%s is already open (agentbook updated)\n", name)
 				return nil
 			}
-			// A half-finished open leaves the book at "opening" (see below) with a
-			// live session behind it. Reopening is the natural reflex and this is
-			// the one moment both facts are in hand, so settle the entry rather
-			// than answering "already open" and leaving the record undecided.
-			if fleetErr == nil && fleet.Agents[name].Status == "opening" {
+			// A record that says anything but open with a live agent behind
+			// it is settled: "opening" is a half-finished open, "closed" an
+			// agent closed by bp and relaunched outside it. Reopening is the
+			// natural reflex and this is the one moment both facts are in
+			// hand, so settle the entry rather than answering "already open"
+			// and leaving the record wrong.
+			if status := fleet.Agents[name].Status; fleetErr == nil && status != "" && status != "open" {
 				reg.Sender = a.sender()
 				if err := book.SetStatus(a.config.Agentbooks, name, "open", dir, reg); err != nil {
 					return err
 				}
-				fmt.Fprintf(a.out, "%s is already open (agentbook: opening -> open)\n", name)
+				fmt.Fprintf(a.out, "%s is already open (agentbook: %s -> open)\n", name, status)
 				return nil
 			}
 			fmt.Fprintf(a.out, "%s is already open\n", name)
@@ -4817,6 +4834,43 @@ func moveSessionForUser(dir, name, resumeID, from, to string, out io.Writer) err
 	}
 	fmt.Fprintf(out, "%s: conversation copied for %s: %s (the original stays at %s)\n", name, userLabel(to), dst, src)
 	return nil
+}
+
+// checkRunningUser confirms that the process pid runs as user (bp's own
+// user when user is empty).
+func checkRunningUser(pid int, user string) error {
+	uid, err := processUID(agentSocketProc, pid)
+	if err != nil {
+		return fmt.Errorf("cannot read the user of its process %d: %w", pid, err)
+	}
+	want := os.Getuid()
+	if user != "" {
+		u, err := bptmux.LookupAgentUser(user)
+		if err != nil {
+			return err
+		}
+		want = u.UID
+	}
+	if uid != want {
+		return fmt.Errorf("its running process %d is uid %d, not %s; close it and open it with --user instead", pid, uid, userLabel(user))
+	}
+	return nil
+}
+
+// processUID reads the real uid of pid from procRoot.
+func processUID(procRoot string, pid int) (int, error) {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+			if fields := strings.Fields(rest); len(fields) > 0 {
+				return strconv.Atoi(fields[0])
+			}
+		}
+	}
+	return 0, fmt.Errorf("no Uid line")
 }
 
 // userLabel names a launch user for messages.

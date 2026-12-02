@@ -1,0 +1,152 @@
+# Non-root agents (design, 2026-12-02)
+
+Goal: an agent can run as an unprivileged Unix user (one user per *area*;
+groups for shared access) while keeping today's behaviour. The hierarchy
+stays as it is, messaging works in both directions, and a non-root agent
+cannot pose as another sender. Status: design only, nothing implemented.
+
+## Decisions
+
+1. **One tmux server, owned by root (the daemon's user).** A non-root agent
+   gets its own pane in that server, and its process drops privileges at
+   exec:
+
+       setpriv --reuid=<user> --regid=<group> --init-groups --reset-env \
+         env <allow-listed vars> CLAUDE_CONFIG_DIR=<user's dir> claude ...
+
+   `setpriv` execs, so the pane's process is the harness itself, and
+   `PaneProcess`, binding and busy detection stay unchanged. The tmux socket
+   directory is 0700 root, so the agent cannot `send-keys`, `capture-pane` or
+   kill another pane, its own included. Per-user tmux servers were rejected:
+   every tmux call in bp would need a socket per session, and an agent that
+   owns its server can type into its siblings' panes.
+   `--reset-env` matters: the root tmux global environment must not leak into
+   the agent. bp passes a short allow-list (TERM, LANG, COLORTERM and
+   configured `CLAUDE_CODE_*` variables) plus the user's `CLAUDE_CONFIG_DIR`.
+
+2. **Every write a non-root agent makes goes through the daemon.**
+   - The daemon listens on a second Unix socket, `/run/blueprint/agent.sock`,
+     owned `root:bp-agents` with mode 0660. The existing owner-only API socket
+     is unchanged.
+   - For each connection the daemon reads the peer's pid and uid with
+     `SO_PEERCRED`. It walks that pid's ancestry up to a pane in its own tmux
+     server, the same walk the CLI uses today. That pane's agent is the
+     sender, and only if the pane process runs as the peer's uid. A sender
+     resolved any other way is refused, never guessed.
+   - The daemon prints the `[sender]` envelope itself. Text that comes in is
+     data: a leading `[server-main]` in the body is framed like any other
+     untrusted line.
+   - Requests (JSON lines; the reply is the same `RESULT=` lines the CLI
+     prints today):
+     - `msg` (to, text, force),
+     - `wa` (WhatsApp outbox; the outbox stays writable only by root),
+     - `qcancel` / `qclear` on the caller's own channels.
+   - Slash commands to other agents are refused from this socket.
+   - Reserved labels (the owner, the bridge) are never produced here: they
+     belong to root or owner-uid callers only.
+
+3. **Reads are scoped by hierarchy.** Over the same socket a non-root agent
+   gets:
+   - `whoami`,
+   - `status` and `tree` (names, states and parents only; no paths, no
+     transcripts),
+   - `q` and `qstat` for its own channels,
+   - `peek` of itself and its descendants,
+   - `doctor --agent <self>`.
+
+   It gets nothing else. Root and the owner keep the direct CLI path, so
+   `peek`, `status` and `doctor` keep working for them on every agent, of
+   any user.
+
+4. **The CLI switches mode by itself.** When the bp state directory is not
+   writable (a non-root caller), `bp msg`, `bp wa`, `bp q`, `bp whoami`,
+   `bp status` and `bp peek` speak to `agent.sock`. Every other command says
+   it needs the owner. There is no flag to choose, and nothing changes for
+   root callers.
+
+5. **Claude data is located per process.** Today bp reads the
+   `sessions/` and `projects/` of its own Claude home, and account profiles
+   symlink theirs into it. A non-root agent writes into its user's home,
+   which root can read but must not symlink across. bp therefore resolves
+   the config root of each Claude process (`CLAUDE_CONFIG_DIR`, else that
+   user's `~/.claude`, from `/proc/<pid>/environ`), as the login check
+   already does. This feeds:
+   - binding (`ClaudeProcessSession`),
+   - transcript paths,
+   - the bar's model,
+   - `bp tokens` (which also scans the configured users' `projects/`).
+
+6. **Launch is recorded, so resume and repair keep the user.**
+   - `bp open <name> <dir> --user <user>` stores `launch.user` in the
+     agentbook.
+   - `bp open --resume`, `bp attach` revival and `bp update` restarts all
+     reuse it.
+   - Before launching, bp checks that:
+     - the user exists,
+     - the user is in `bp-agents`,
+     - the user is not root,
+     - the working directory is writable by that user.
+
+     If any check fails, bp refuses with the reason. bp never runs `useradd`,
+     `chown` or `chmod`; the OS side prepares all of that.
+   Moving an existing agent (`--resume --user`, or back without `--user`)
+   needs its conversation where the new user's Claude looks for it. bp copies
+   the session's transcript (and its continuation chain) into the target
+   config root's `projects/`, owned by the target user, and keeps the
+   original. That copy is the only file bp writes for another user.
+
+7. **Settings and hooks** come from Claude Code's managed settings
+   (`/etc/claude-code/managed-settings.json`, plus
+   `/etc/claude-code/CLAUDE.md` for fleet-wide instructions). They apply to
+   every user and cannot be overridden by one. Hook scripts must be
+   executable by the agents' users. A hook that appends to a root-owned log
+   needs either a group-writable target or a request to the daemon. bp's own
+   hooks follow rule 4.
+
+## Not in the first step
+
+- **Account switching for non-root users.**
+  - Each user needs its own Claude login (`/login` once as that user).
+  - A login must never be copied from another home: OAuth refresh tokens
+    rotate, so two copies kill each other.
+  - `bp account` keeps managing root's logins only, and says so for non-root
+    agents.
+- **`bp hop` of a non-root agent**: refused with a reason.
+- **Codex, Hermes and OpenCode as non-root**: refused. Claude only at first.
+- **A boundary inside one area.** Agents of one user can still read each
+  other's files and transcripts and signal each other's processes. Because
+  bp stamps the sender by pane, they still cannot send as one another
+  through bp.
+
+## Work and estimate
+
+| # | Item | Days |
+|---|---|---|
+| 1 | `--user` launch (setpriv line, env allow-list, checks, agentbook field, resume/attach/update, transcript copy on move) | 1.5 |
+| 2 | Per-process Claude config root (binding, transcripts, bar, tokens, login) | 1.5 |
+| 3 | `agent.sock`: listener, peer-cred to pane to agent, `msg`/`wa`/qcancel, envelope stamping, reserved labels | 2 |
+| 4 | Scoped reads over the socket (whoami, status, tree, q, qstat, peek, doctor) and CLI mode switch | 1 |
+| 5 | bp's own hooks under a non-root user; doctor checks (socket mode, group, managed settings present) | 0.5 |
+| 6 | Tests: unit plus a full E2E under a real throwaway non-root user and isolated tmux; release | 1.5 |
+
+About 8 working days in all. Steps 1 and 2 must ship together: an agent
+launched as another user is invisible to binding until 2 lands. Step 3
+before any pilot: without it the agent cannot reply.
+
+## Pilot sequence
+
+1. The OS side creates the area user and group, adds the user to
+   `bp-agents`, chowns the area's folders and does the Claude login as that
+   user.
+2. Release with 1 to 6; run `bp doctor` on the new checks.
+3. Move one leaf agent of the area (`bp close`, then
+   `bp open --resume --user <area>`). Check:
+   - a message in both directions;
+   - `bp status`, `peek` and `whoami` from the agent;
+   - a forged `[parent]` body arrives framed;
+   - one restart.
+4. Then the rest of the area, then the next area.
+
+Rollback: reopen with `--resume` without `--user`. bp copies the transcript
+back, so the conversation continues. The files stay chowned until the OS
+side reverts them.

@@ -3422,9 +3422,13 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 		return fmt.Errorf("Codex resume requires a verified thread id")
 	}
 	var launchUser AgentUser
+	var userPrefix, userBin string
 	if opts.User != "" {
 		var err error
 		if launchUser, err = lookupLaunchUser(opts.User); err != nil {
+			return err
+		}
+		if userPrefix, userBin, err = agentLauncher(launchUser, session, dir); err != nil {
 			return err
 		}
 		if err := checkLaunchUser(ctx, launchUser, dir); err != nil {
@@ -3545,10 +3549,11 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	// the binary.
 	command = ClaudeConfigPrefix(opts) + command
 	if opts.User != "" {
-		// Dropped to the agent's user last, so the harness and its assignments
-		// all run under it; the alias bypass below then guards setpriv.
-		command = launchUser.LaunchPrefix() + " " + command
-		bin = "setpriv"
+		// Dropped to the agent's user last (setpriv, or its systemd box), so
+		// the harness and its assignments all run under it; the alias bypass
+		// below then guards the launcher.
+		command = userPrefix + " " + command
+		bin = userBin
 	}
 	// A brand-new Codex may not persist a rollout until its first user turn.
 	// Supply that first prompt through the native CLI, before a user can type

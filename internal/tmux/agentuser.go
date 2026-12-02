@@ -74,7 +74,57 @@ func lookupAgentUser(name string, self int, lookup func(string) (*user.User, err
 // ~/.local/bin first, where Claude Code's native installer puts the binary
 // and keeps it updated for that user.
 func (u AgentUser) agentUserPath() string {
-	return u.Home + "/.local/bin:/usr/local/bin:/usr/bin:/bin"
+	return u.Home + "/.local/bin:" + sharedClaudeBin + ":/usr/local/bin:/usr/bin:/bin"
+}
+
+// sharedClaudeBin is where the system side may install one Claude Code for
+// every agent user (a root-owned copy, updated by the system side), instead
+// of an install per user.
+const sharedClaudeBin = "/opt/claude/bin"
+
+// The box launcher and its profiles, installed by the system side: an agent
+// with a profile line runs in a systemd box (unit bp-agent-<name>.service)
+// rather than under a bare setpriv. Seams for tests.
+var (
+	boxProfilesPath = "/etc/bp-kutu/ajanlar.conf"
+	boxLauncherPath = "/usr/local/sbin/ajan-kutu"
+)
+
+// BoxProfileUser returns the user the box profile of agent runs it as; ok is
+// false when there is no profile for it. A profile line is
+// "<agent> <user> <docker 0|1> <writable paths> <hidden paths>"; blank lines
+// and # comments are skipped.
+func BoxProfileUser(agent string) (string, bool) {
+	data, err := os.ReadFile(boxProfilesPath)
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && !strings.HasPrefix(fields[0], "#") && fields[0] == agent {
+			return fields[1], true
+		}
+	}
+	return "", false
+}
+
+// agentLauncher decides how agent, launched as u in dir, drops to its user:
+// in its systemd box when the box profiles name it, else with setpriv. It
+// returns the command prefix and its binary. The box launcher runs the
+// harness under env so the harness is found on the box's own PATH, and a
+// profile for another user is refused rather than silently overridden.
+func agentLauncher(u AgentUser, agent, dir string) (prefix, bin string, err error) {
+	profileUser, boxed := BoxProfileUser(agent)
+	if !boxed {
+		return u.LaunchPrefix(), "setpriv", nil
+	}
+	if profileUser != u.Name {
+		return "", "", fmt.Errorf("--user %s: the box profile for %s (%s) runs it as %s", u.Name, agent, boxProfilesPath, profileUser)
+	}
+	if info, statErr := os.Stat(boxLauncherPath); statErr != nil || info.Mode()&0o111 == 0 {
+		return "", "", fmt.Errorf("%s has a box profile but the box launcher %s is missing", agent, boxLauncherPath)
+	}
+	return shellQuote(boxLauncherPath) + " " + shellQuote(agent) + " " + shellQuote(dir) + " -- env", boxLauncherPath, nil
 }
 
 // passedEnv are the variables an agent user's harness receives from bp's

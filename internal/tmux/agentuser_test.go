@@ -56,7 +56,7 @@ func TestAgentUserLaunchPrefix(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_CHILD_SESSION", "leak")
 	u := AgentUser{Name: "probe", UID: 1001, GID: 1001, Home: "/home/probe"}
 	got := u.LaunchPrefix()
-	want := "setpriv --reuid=1001 --regid=1001 --init-groups --reset-env env PATH='/home/probe/.local/bin:/usr/local/bin:/usr/bin:/bin' LANG='C.UTF-8'"
+	want := "setpriv --reuid=1001 --regid=1001 --init-groups --reset-env env PATH='/home/probe/.local/bin:/opt/claude/bin:/usr/local/bin:/usr/bin:/bin' LANG='C.UTF-8'"
 	if !strings.HasPrefix(got, want) || strings.Contains(got, "CLAUDE_CODE_CHILD_SESSION") {
 		t.Fatalf("prefix %q", got)
 	}
@@ -87,6 +87,7 @@ func TestOpenAsUserWrapsTheHarness(t *testing.T) {
 	t.Cleanup(func() { lookupLaunchUser, checkLaunchUser = oldLookup, oldCheck })
 	lookupLaunchUser = func(name string) (AgentUser, error) { return probe, nil }
 	checkLaunchUser = func(context.Context, AgentUser, string) error { return nil }
+	noBoxProfiles(t)
 
 	h := &launchHarness{capture: "bypass permissions on\n"}
 	if err := h.client().Open(context.Background(), "area-w", "/work", OpenOptions{User: "probe", NoPrompt: true}, nil); err != nil {
@@ -187,5 +188,62 @@ func TestCheckAgentUserLive(t *testing.T) {
 	t.Logf("/tmp: %v", err)
 	if err != nil && (!strings.Contains(err.Error(), "claude is not on that user's PATH") || strings.Contains(err.Error(), "cannot write")) {
 		t.Fatalf("/tmp: %v", err)
+	}
+}
+
+func noBoxProfiles(t *testing.T) {
+	t.Helper()
+	oldProfiles, oldLauncher := boxProfilesPath, boxLauncherPath
+	t.Cleanup(func() { boxProfilesPath, boxLauncherPath = oldProfiles, oldLauncher })
+	boxProfilesPath = filepath.Join(t.TempDir(), "none.conf")
+}
+
+// An agent the box profiles name is launched in its systemd box: the box
+// launcher with the agent's name and folder, then env, so the harness is
+// found on the box's own PATH. A profile for another user, or a profile
+// without the launcher, is refused before tmux is touched.
+func TestOpenAsUserUsesTheBoxWhenProfiled(t *testing.T) {
+	probe := AgentUser{Name: "probe", UID: 1001, GID: 1001, Home: "/home/probe"}
+	oldLookup, oldCheck := lookupLaunchUser, checkLaunchUser
+	t.Cleanup(func() { lookupLaunchUser, checkLaunchUser = oldLookup, oldCheck })
+	lookupLaunchUser = func(name string) (AgentUser, error) { return probe, nil }
+	checkLaunchUser = func(context.Context, AgentUser, string) error { return nil }
+	noBoxProfiles(t)
+	dir := t.TempDir()
+	boxProfilesPath = filepath.Join(dir, "agents.conf")
+	boxLauncherPath = filepath.Join(dir, "box")
+	os.WriteFile(boxProfilesPath, []byte("# agent user docker rw hidden\narea-w  probe 0 /work -\narea-x other 0 /x -\n"), 0o644)
+	os.WriteFile(boxLauncherPath, []byte("#!/bin/sh\n"), 0o755)
+
+	h := &launchHarness{capture: "bypass permissions on\n"}
+	if err := h.client().Open(context.Background(), "area-w", "/work", OpenOptions{User: "probe", NoPrompt: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	launch := ""
+	for _, call := range h.calls {
+		if strings.HasPrefix(call, "send-keys") && strings.Contains(call, "claude") {
+			launch = call
+		}
+	}
+	if !strings.Contains(launch, "'"+boxLauncherPath+"' 'area-w' '/work' -- env CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=area-w claude --dangerously-skip-permissions") || strings.Contains(launch, "setpriv") {
+		t.Fatalf("launch %q", launch)
+	}
+	for _, tc := range []struct{ agent, want string }{
+		{"area-x", "runs it as other"},
+	} {
+		h := &launchHarness{capture: "bypass permissions on\n"}
+		if err := h.client().Open(context.Background(), tc.agent, "/x", OpenOptions{User: "probe", NoPrompt: true}, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v", tc.agent, err)
+		}
+	}
+	os.Remove(boxLauncherPath)
+	h = &launchHarness{capture: "bypass permissions on\n"}
+	if err := h.client().Open(context.Background(), "area-w", "/work", OpenOptions{User: "probe", NoPrompt: true}, nil); err == nil || !strings.Contains(err.Error(), "box launcher") {
+		t.Fatalf("missing launcher: %v", err)
+	}
+	for _, call := range h.calls {
+		if strings.HasPrefix(call, "new-session") || strings.HasPrefix(call, "send-keys") {
+			t.Fatalf("tmux touched after a refused box: %q", call)
+		}
 	}
 }

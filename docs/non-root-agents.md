@@ -8,10 +8,10 @@ cannot pose as another sender.
 Status (feature branch, not released):
 - Items 1 and 2 below are implemented, except that `bp tokens` does not yet
   scan other users' `projects/`.
-- Item 3 is implemented for `msg` and `whoami`; `wa`, `qcancel` and `qclear`
-  are not yet.
-- Item 4's CLI switch is implemented for those two commands; the scoped reads
-  are not.
+- Item 3 is implemented: `msg`, `wa send`, and `qstat`/`qcancel`/`qclear` on
+  the caller's own queue channels (`qstat` also on channels sent to it).
+- Item 4: `whoami` and the CLI switch are implemented; `status`, `tree`,
+  `q` and `peek` are not yet.
 - Items 5 and 6 are not started.
 
 The socket is off unless the config turns it on:

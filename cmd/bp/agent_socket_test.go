@@ -11,6 +11,7 @@ import (
 	"blueprint/internal/agentsock"
 	"blueprint/internal/book"
 	bpconfig "blueprint/internal/config"
+	"blueprint/internal/msgq"
 	"blueprint/internal/pending"
 	bptmux "blueprint/internal/tmux"
 )
@@ -97,5 +98,62 @@ func TestAgentSocketMessageStampsTheCaller(t *testing.T) {
 	response = a.agentSocketHandle(context.Background(), agentsock.Peer{PID: 500, UID: 1001}, agentsock.Request{Op: "whoami"})
 	if !strings.Contains(response.Out, `"Label":"area-w"`) || !strings.Contains(response.Out, `"authority":true`) {
 		t.Fatalf("whoami: %+v", response)
+	}
+}
+
+// Queue commands reach only the caller's own channels; qstat also its
+// incoming ones. wa offers send only, without --from.
+func TestAgentSocketQueueAndWAScope(t *testing.T) {
+	a, _ := agentSocketFixture(t)
+	a.queue = msgq.New(filepath.Join(t.TempDir(), "msgq"))
+	own, err := a.queue.EnqueueUnique("alp", "area-w", "mine", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := a.queue.EnqueueUnique("alp", "server-main", "theirs", false, 0)
+	incoming, _ := a.queue.EnqueueUnique("area-w", "server-main", "for you", false, 0)
+	peer := agentsock.Peer{PID: 500, UID: 1001}
+	call := func(op string, args ...string) agentsock.Response {
+		return a.agentSocketHandle(context.Background(), peer, agentsock.Request{Op: op, Args: args})
+	}
+	if r := call("qcancel", other); !strings.Contains(r.Error, "is not a message of area-w") {
+		t.Fatalf("qcancel of another's: %+v", r)
+	}
+	if r := call("qstat", other); !strings.Contains(r.Error, "is not a message of area-w") {
+		t.Fatalf("qstat of another's: %+v", r)
+	}
+	if r := call("qstat", incoming); r.Error != "" {
+		t.Fatalf("qstat of incoming: %+v", r)
+	}
+	if r := call("qcancel", own); r.Error != "" || !strings.Contains(r.Out, "canceled: "+own) {
+		t.Fatalf("qcancel own: %+v", r)
+	}
+	if r := call("qstat", "p123"); !strings.Contains(r.Error, "only queue channels") {
+		t.Fatalf("p2p id: %+v", r)
+	}
+	if r := call("wa", "read"); !strings.Contains(r.Error, "only bp wa send") {
+		t.Fatalf("wa read: %+v", r)
+	}
+	if r := call("wa", "send", "--from", "server-main", "hi"); !strings.Contains(r.Error, "--from is not available") {
+		t.Fatalf("wa --from: %+v", r)
+	}
+}
+
+// wa send over the socket signs with the calling agent.
+func TestAgentSocketWASignsAsCaller(t *testing.T) {
+	a, _ := agentSocketFixture(t)
+	outbox := t.TempDir()
+	a.config.WAOutbox = outbox
+	r := a.agentSocketHandle(context.Background(), agentsock.Peer{PID: 500, UID: 1001}, agentsock.Request{Op: "wa", Args: []string{"send", "hello", "there"}})
+	if r.Error != "" {
+		t.Fatalf("wa send: %+v", r)
+	}
+	entries, _ := os.ReadDir(outbox)
+	if len(entries) != 1 {
+		t.Fatalf("outbox %v", entries)
+	}
+	data, _ := os.ReadFile(filepath.Join(outbox, entries[0].Name()))
+	if !strings.Contains(string(data), `"agent":"area-w"`) {
+		t.Fatalf("outgoing %s", data)
 	}
 }

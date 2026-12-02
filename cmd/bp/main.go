@@ -4234,9 +4234,16 @@ func (a *app) whatsapp(args []string) error {
 				return err
 			}
 		}
-		identityOpts := a.identityOptions()
-		identityOpts.From = from
-		who := wa.Agent(a.ctx, a.session(), identityOpts)
+		var who identity.Identity
+		if a.resolveSender != nil {
+			// A sender fixed by the caller of this code (the agent socket names
+			// it from peer credentials) is the sender; nothing is resolved.
+			who = a.resolveSender()
+		} else {
+			identityOpts := a.identityOptions()
+			identityOpts.From = from
+			who = wa.Agent(a.ctx, a.session(), identityOpts)
+		}
 		agent := who.Label
 		// "wa send probot-main <text>" reads the name as the first word of the
 		// message, and the phone gets "[probot-main] probot-main ...". A

@@ -67,6 +67,10 @@ func (a *app) agentSocketHandle(ctx context.Context, peer agentsock.Peer, reques
 		return agentsock.Response{Out: string(data) + "\n"}
 	case "msg":
 		return a.agentSocketMessage(ctx, name, request.Args)
+	case "wa":
+		return a.agentSocketWA(ctx, name, request.Args)
+	case "qstat", "qcancel", "qclear":
+		return a.agentSocketQueue(ctx, name, request.Op, request.Args)
 	default:
 		return agentsock.Response{Error: fmt.Sprintf("%q is not available to agents launched with --user", request.Op)}
 	}
@@ -144,6 +148,12 @@ func (a *app) agentSocketMessage(ctx context.Context, name string, args []string
 		return agentsock.Response{Error: "slash commands are not available over the agent socket; send text"}
 	}
 	who := agentSocketIdentity(name)
+	return a.runAs(ctx, who, func(sub *app) error { return sub.message(rest) })
+}
+
+// runAs runs fn on a copy of the app whose sender is fixed to who, and
+// returns what it printed and its error as the socket's answer.
+func (a *app) runAs(ctx context.Context, who identity.Identity, fn func(*app) error) agentsock.Response {
 	sub := *a
 	sub.ctx = ctx
 	sub.msgFrom = ""
@@ -151,13 +161,74 @@ func (a *app) agentSocketMessage(ctx context.Context, name string, args []string
 	sub.resolveSender = func() identity.Identity { return who }
 	out, runErr := captureOutput(func(w *os.File) error {
 		sub.out, sub.err = w, w
-		return sub.message(rest)
+		return fn(&sub)
 	})
 	response := agentsock.Response{Out: out}
 	if runErr != nil {
 		response.Error = runErr.Error()
 	}
 	return response
+}
+
+// agentSocketWA runs bp wa send for agent name; reading chats is not
+// offered, and --from is refused.
+func (a *app) agentSocketWA(ctx context.Context, name string, args []string) agentsock.Response {
+	if len(args) == 0 || args[0] != "send" {
+		return agentsock.Response{Error: "only bp wa send is available to agents launched with --user"}
+	}
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break
+		}
+		if arg == "--from" || strings.HasPrefix(arg, "--from=") {
+			return agentsock.Response{Error: "--from is not available over the agent socket: the sender is the calling agent"}
+		}
+	}
+	return a.runAs(ctx, agentSocketIdentity(name), func(sub *app) error { return sub.whatsapp(args) })
+}
+
+// agentSocketQueue answers qstat, qcancel and qclear for agent name, on
+// queue channels it sent (or, for qstat, received) only.
+func (a *app) agentSocketQueue(ctx context.Context, name, op string, args []string) agentsock.Response {
+	if a.queue == nil {
+		return agentsock.Response{Error: "no local queue"}
+	}
+	var ids []string
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			ids = append(ids, arg)
+		}
+	}
+	if len(ids) == 0 {
+		return agentsock.Response{Error: "usage: bp " + op + " <channel-id>"}
+	}
+	for _, id := range ids {
+		if !strings.HasPrefix(id, "q") {
+			return agentsock.Response{Error: id + ": only queue channels (q...) are available over the agent socket"}
+		}
+		record, err := a.queue.Record(id)
+		if err != nil {
+			return agentsock.Response{Error: id + ": " + err.Error()}
+		}
+		if record.From != name && !(op == "qstat" && record.To == name) {
+			return agentsock.Response{Error: id + " is not a message of " + name}
+		}
+	}
+	who := agentSocketIdentity(name)
+	switch op {
+	case "qstat":
+		return a.runAs(ctx, who, func(sub *app) error { return sub.queueStatus(args) })
+	case "qclear":
+		return a.runAs(ctx, who, func(sub *app) error { return sub.qclear(args) })
+	default:
+		return a.runAs(ctx, who, func(sub *app) error {
+			canceled, err := sub.queue.Cancel(ids...)
+			for _, id := range canceled {
+				fmt.Fprintf(sub.out, "canceled: %s\n", id)
+			}
+			return err
+		})
+	}
 }
 
 // captureOutput runs fn with a pipe as its output and returns what it wrote.
@@ -186,7 +257,7 @@ func agentSocketIdentity(name string) identity.Identity {
 
 // agentSocketCommands are the commands a caller that cannot write bp's state
 // sends to the agent socket instead.
-var agentSocketCommands = map[string]bool{"msg": true, "whoami": true}
+var agentSocketCommands = map[string]bool{"msg": true, "whoami": true, "wa": true, "qstat": true, "qcancel": true, "qclear": true}
 
 // agentClientMode reports whether this bp runs as a user that cannot write
 // the installation's state (an agent launched with --user) while the agent
@@ -210,7 +281,7 @@ func (a *app) agentClient(args []string) (handled bool, err error) {
 		return false, nil
 	}
 	if !agentSocketCommands[args[0]] {
-		return true, fmt.Errorf("bp %s needs bp's own user; an agent launched with --user can use: bp msg, bp whoami", args[0])
+		return true, fmt.Errorf("bp %s needs bp's own user; an agent launched with --user can use: bp msg, bp whoami, bp wa send, bp qstat, bp qcancel, bp qclear", args[0])
 	}
 	response, err := agentsock.Call(a.ctx, a.agentSocketPath(), agentsock.Request{Op: args[0], Args: args[1:]})
 	if err != nil {

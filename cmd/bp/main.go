@@ -165,6 +165,9 @@ type app struct {
 	// as their own message having gone to X.
 	ownChannels   map[string]bool
 	resolveSender func() identity.Identity
+	// agentSocketPanes overrides the pane listing the agent socket uses to
+	// name a caller (tests).
+	agentSocketPanes func(context.Context) (map[int]string, error)
 	// ancestors overrides the process chain used for uncertain sender labels.
 	ancestors func() [][]string
 	// cgroup and hostUnit override the systemd-unit evidence (see
@@ -431,6 +434,9 @@ func (a *app) run(args []string) error {
 	if helpRequested(args) {
 		fmt.Fprintln(a.out, usage)
 		return nil
+	}
+	if handled, err := a.agentClient(args); handled {
+		return err
 	}
 	if args[0] == "fed" && a.config.InvalidConfig != "" {
 		return fmt.Errorf("federation disabled because config.json is invalid: %s", a.config.InvalidConfig)
@@ -4602,6 +4608,7 @@ func (a *app) daemon(args []string) error {
 	logger := log.New(a.err, "blueprint: ", log.LstdFlags)
 	service := daemon.New(logger, a.config)
 	a.startDaemonAPI(ctx, logger)
+	a.startAgentSocket(ctx, logger)
 	rendererDone := make(chan struct{})
 	if a.moduleEnabled(modules.Bar) {
 		renderer := newBarRenderer(a, logger)

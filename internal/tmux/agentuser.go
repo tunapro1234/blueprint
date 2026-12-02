@@ -219,3 +219,23 @@ func mkdirOwned(dir string, owner *AgentUser) error {
 	}
 	return nil
 }
+
+// PanePIDs maps each live pane's process id to its session, for naming the
+// pane a process runs in (agentsock.PaneOf).
+func (c *Client) PanePIDs(ctx context.Context) (map[int]string, error) {
+	out, err := c.run(ctx, nil, "list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}\t#{pane_dead}")
+	if err != nil {
+		return nil, err
+	}
+	panes := map[int]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 || fields[2] != "0" {
+			continue
+		}
+		if pid, err := strconv.Atoi(fields[1]); err == nil && pid > 0 {
+			panes[pid] = fields[0]
+		}
+	}
+	return panes, nil
+}

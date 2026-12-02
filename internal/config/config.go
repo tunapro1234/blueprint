@@ -53,6 +53,7 @@ type Config struct {
 	API                 *APIConfig              `json:"api,omitempty" yaml:"api,omitempty"`
 	Codex               *CodexConfig            `json:"codex,omitempty" yaml:"codex,omitempty"`
 	GuardHooks          *GuardHooksConfig       `json:"guardHooks,omitempty" yaml:"guardHooks,omitempty"`
+	AgentSocket         *AgentSocketConfig      `json:"agentSocket,omitempty" yaml:"agentSocket,omitempty"`
 	CLIUpdates          map[string][]string     `json:"cliUpdates,omitempty" yaml:"cliUpdates,omitempty"`
 	Remotes             map[string]RemoteConfig `json:"remotes,omitempty" yaml:"remotes,omitempty"`
 	Bar                 BarConfig               `json:"bar" yaml:"bar"`
@@ -238,6 +239,16 @@ type CodexConfig struct {
 	Disabled bool `json:"disabled" yaml:"disabled"`
 }
 
+// AgentSocketConfig turns on the daemon's socket for agents launched as
+// another Unix user (docs/non-root-agents.md). Off unless enabled.
+type AgentSocketConfig struct {
+	Enabled bool `json:"enabled" yaml:"enabled"`
+	// Path defaults to /run/blueprint/agent.sock.
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+	// Group may connect (mode 0660); defaults to bp-agents.
+	Group string `json:"group,omitempty" yaml:"group,omitempty"`
+}
+
 // GuardHooksConfig shapes the tool-call tripwire of the guard-hooks module
 // (docs/security/guard-hooks-module.md). It matters only while that module is
 // enabled.
@@ -305,6 +316,7 @@ type overrides struct {
 	API                 *APIConfig               `json:"api" yaml:"api"`
 	Codex               *CodexConfig             `json:"codex" yaml:"codex"`
 	GuardHooks          *GuardHooksConfig        `json:"guardHooks" yaml:"guardHooks"`
+	AgentSocket         *AgentSocketConfig       `json:"agentSocket" yaml:"agentSocket"`
 	Remotes             *map[string]RemoteConfig `json:"remotes" yaml:"remotes"`
 	CLIUpdates          *map[string][]string     `json:"cliUpdates" yaml:"cliUpdates"`
 	Bar                 *barOverrides            `json:"bar" yaml:"bar"`
@@ -711,6 +723,10 @@ func apply(result *Config, values overrides) {
 		value := *values.Codex
 		value.Sockets = append([]string(nil), value.Sockets...)
 		result.Codex = &value
+	}
+	if values.AgentSocket != nil {
+		value := *values.AgentSocket
+		result.AgentSocket = &value
 	}
 	if values.GuardHooks != nil {
 		value := *values.GuardHooks

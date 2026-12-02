@@ -5,10 +5,21 @@ which may be a whole branch of the hierarchy; groups for shared access) while ke
 stays as it is, messaging works in both directions, and a non-root agent
 cannot pose as another sender.
 
-Status (feature branch, not released): items 1 and 2 below are implemented,
-except that `bp tokens` does not yet scan other users' `projects/`. The
-agent socket (3) and everything after it are not. Until 3 lands an agent
-launched with `--user` receives messages but cannot send any.
+Status (feature branch, not released):
+- Items 1 and 2 below are implemented, except that `bp tokens` does not yet
+  scan other users' `projects/`.
+- Item 3 is implemented for `msg` and `whoami`; `wa`, `qcancel` and `qclear`
+  are not yet.
+- Item 4's CLI switch is implemented for those two commands; the scoped reads
+  are not.
+- Items 5 and 6 are not started.
+
+The socket is off unless the config turns it on:
+
+    "agentSocket": {"enabled": true}
+
+`path` (default `/run/blueprint/agent.sock`) and `group` (default
+`bp-agents`) may be set too.
 
 ## Decisions
 
@@ -61,7 +72,8 @@ launched with `--user` receives messages but cannot send any.
      - `msg` (to, text, force),
      - `wa` (WhatsApp outbox; the outbox stays writable only by root),
      - `qcancel` / `qclear` on the caller's own channels.
-   - Slash commands to other agents are refused from this socket.
+   - Slash commands to other agents are refused from this socket, and so are
+     `--from` and `--force-busy`.
    - Reserved labels (the owner, the bridge) are never produced here: they
      belong to root or owner-uid callers only.
 

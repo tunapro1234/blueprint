@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -72,5 +73,35 @@ func TestBoxLive(t *testing.T) {
 	t.Logf("pid %d root %s session %s err %v", main.PID, root, id, err)
 	if root == ClaudeProjectsRoot() || err != nil || id == "" {
 		t.Fatalf("root %s session %q %v", root, id, err)
+	}
+}
+
+// The session listing (the daemon's bar renderer and status snapshots read
+// it) resolves a boxed pane to its harness too, so a boxed agent's bar is not
+// rendered from systemd-run.
+func TestSessionListingResolvesBoxedPanes(t *testing.T) {
+	boxFixture(t,
+		map[int]int{100: 1, 200: 1},
+		map[int]string{100: "systemd-run", 200: "claude"},
+		200)
+	client := &Client{exec: func(context.Context, []byte, ...string) ([]byte, error) {
+		return []byte("area-w\t1\t$1\t1\t1\tsystemd-run\t100\t0\t0\nplain\t0\t$2\t1\t1\tclaude\t7\t0\t0\n"), nil
+	}}
+	sessions, err := client.SessionsWithAttachments(context.Background())
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("sessions %+v %v", sessions, err)
+	}
+	if got := sessions[0].Process; got.Command != "claude" || got.PID != 200 {
+		t.Fatalf("boxed session process %+v, want claude 200", got)
+	}
+	if got := sessions[1].Process; got.Command != "claude" || got.PID != 7 {
+		t.Fatalf("plain session process %+v", got)
+	}
+	snapshot, err := client.StatusSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := snapshot.PaneProcess(context.Background(), "area-w"); err != nil || got.PID != 200 {
+		t.Fatalf("snapshot pane process %+v %v", got, err)
 	}
 }

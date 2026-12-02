@@ -42,6 +42,8 @@ const (
 type Request struct {
 	Op   string   `json:"op"`
 	Args []string `json:"args,omitempty"`
+	// Input is what the command would read on stdin (a hook's payload).
+	Input string `json:"input,omitempty"`
 }
 
 // Response is its answer.

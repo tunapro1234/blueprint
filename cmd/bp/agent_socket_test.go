@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -177,5 +178,64 @@ func TestAgentSocketReadScope(t *testing.T) {
 	}
 	if r := call("tree", "--all"); !strings.Contains(r.Error, "takes no options") {
 		t.Fatalf("tree --all: %+v", r)
+	}
+}
+
+// bp _hook claude over the socket hands the caller its own queued messages
+// at a turn boundary, and its identity after /compact; another harness and
+// another agent's queue are out of reach.
+func TestAgentSocketHookDeliversTheCallersMessages(t *testing.T) {
+	a, _ := agentSocketFixture(t)
+	a.queue = msgq.New(filepath.Join(t.TempDir(), "msgq"))
+	if _, err := a.queue.EnqueueUnique("area-w", "server-main", "for area-w", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.queue.EnqueueUnique("plain", "server-main", "for plain", false, 0); err != nil {
+		t.Fatal(err)
+	}
+	peer := agentsock.Peer{PID: 500, UID: 1001}
+	hook := func(harness, input string) agentsock.Response {
+		return a.agentSocketHandle(context.Background(), peer, agentsock.Request{Op: "_hook", Args: []string{harness}, Input: input})
+	}
+	r := hook("claude", `{"session_id":"s1","hook_event_name":"UserPromptSubmit"}`)
+	if r.Error != "" || !strings.Contains(r.Out, "for area-w") || strings.Contains(r.Out, "for plain") || !strings.Contains(r.Out, `"hookEventName":"UserPromptSubmit"`) {
+		t.Fatalf("prompt hook: %+v", r)
+	}
+	if r := hook("claude", `{"session_id":"s1","hook_event_name":"Stop"}`); r.Out != "" || r.Error != "" {
+		t.Fatalf("nothing left to deliver: %+v", r)
+	}
+	r = hook("claude", `{"session_id":"s1","hook_event_name":"SessionStart","source":"compact"}`)
+	if r.Error != "" || !strings.Contains(r.Out, "area-w") || !strings.Contains(r.Out, `"hookEventName":"SessionStart"`) {
+		t.Fatalf("compact hook: %+v", r)
+	}
+	if r := hook("opencode", ""); !strings.Contains(r.Error, "only bp _hook claude") {
+		t.Fatalf("opencode hook: %+v", r)
+	}
+	if left, _ := a.queue.Claim("plain", msgq.StatusDeliveredHook, 10); len(left) != 1 {
+		t.Fatalf("plain's message was taken: %+v", left)
+	}
+}
+
+// A launch as another user passes bp's hooks inline, pointing at this
+// installation.
+func TestAgentUserHookSettings(t *testing.T) {
+	a := &app{config: bpconfig.Config{Home: "/opt/bp home"}}
+	args, err := a.agentUserHookSettings()
+	if err != nil || len(args) != 2 || args[0] != "--settings" {
+		t.Fatalf("%q %v", args, err)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct{ Command string } `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(args[1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"UserPromptSubmit", "Stop", "SessionStart"} {
+		groups := settings.Hooks[event]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 || !strings.HasPrefix(groups[0].Hooks[0].Command, "BP_HOME='/opt/bp home' ") || !strings.HasSuffix(groups[0].Hooks[0].Command, " _hook claude") {
+			t.Fatalf("%s: %+v", event, groups)
+		}
 	}
 }

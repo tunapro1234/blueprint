@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -441,11 +442,16 @@ func (a *app) managedSession(args []string) error {
 		if extra, path, err = a.prepareLocalObservation(args[1], nil); err != nil {
 			return err
 		}
+	} else if args[1] == "claude" {
+		// An agent launched as another user gets no observation layer: its
+		// files live in bp's state directory, which that user cannot write. It
+		// is bound through its process instead (bptmux.ClaudeProjectsRootFor).
+		// Its hooks are passed inline, since that user cannot read a settings
+		// file there either, and they reach the daemon over the agent socket.
+		if extra, err = a.agentUserHookSettings(); err != nil {
+			return err
+		}
 	}
-	// An agent launched as another user gets no observation layer yet: its
-	// hooks would write into bp's own state directory. It is bound through its
-	// process instead (bptmux.ClaudeProjectsRootFor), and its hooks will speak
-	// to the daemon's agent socket.
 	os.Unsetenv("BP_AGENT_USER")
 	command := args[2]
 	// Claude observes through its --settings layer (a SessionStart hook and the
@@ -471,6 +477,26 @@ func (a *app) managedSession(args []string) error {
 	// A non-interactive sh: the user's `alias claude=…` / `alias codex=…` are
 	// not expanded, so the harness receives exactly bp's argument list (#10).
 	return a.startLocalSession([]string{args[0], args[1], path, "/bin/sh", "-c", "exec env " + command}, true)
+}
+
+// agentUserHookSettings is the --settings argument (inline JSON) that gives
+// an agent launched as another user bp's turn-boundary hooks. The hook runs
+// as that user, so bp _hook switches to the agent socket by itself; BP_HOME
+// names this installation because the launch resets the environment.
+func (a *app) agentUserHookSettings() ([]string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	command := quoteShell(self) + " _hook claude"
+	if a.config.Home != "" {
+		command = "BP_HOME=" + quoteShell(a.config.Home) + " " + command
+	}
+	data, err := json.Marshal(map[string]any{"hooks": claudeHookGroups(command)})
+	if err != nil {
+		return nil, err
+	}
+	return []string{"--settings", string(data)}, nil
 }
 
 func (a *app) startLocalSession(args []string, managed bool) error {

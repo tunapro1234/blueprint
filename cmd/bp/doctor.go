@@ -147,6 +147,7 @@ func doctor(cfg bpconfig.Config, configErr error, args []string) error {
 		add("agentbook", err, fmt.Sprintf("%d agents, coordinator %s; bp book --json shows source paths", len(fleet.Agents), fleet.Root))
 		if err == nil {
 			checks = append(checks, doctorRuntimeChecks(cfg, fleet, agentName)...)
+			checks = append(checks, doctorAgentUserChecks(cfg, fleet, agentName)...)
 		}
 	}
 	if configErr == nil {

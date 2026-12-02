@@ -83,6 +83,8 @@ func (a *app) agentSocketHandle(ctx context.Context, peer agentsock.Peer, reques
 		return a.runAs(ctx, agentSocketIdentity(name), func(sub *app) error { return sub.status(nil) })
 	case "peek":
 		return a.agentSocketPeek(ctx, name, request.Args)
+	case "_hook":
+		return a.agentSocketHook(ctx, name, request.Args, request.Input)
 	default:
 		return agentsock.Response{Error: fmt.Sprintf("%q is not available to agents launched with --user", request.Op)}
 	}
@@ -292,6 +294,10 @@ func (a *app) agentClient(args []string) (handled bool, err error) {
 	if len(args) == 0 || !a.agentClientMode() {
 		return false, nil
 	}
+	if args[0] == "_hook" {
+		a.agentClientHook(args[1:])
+		return true, nil
+	}
 	if !agentSocketCommands[args[0]] {
 		return true, fmt.Errorf("bp %s needs bp's own user; an agent launched with --user can use: bp msg, bp whoami, bp wa send, bp qstat, bp qcancel, bp qclear, bp status, bp tree, bp peek (own subtree)", args[0])
 	}
@@ -308,10 +314,62 @@ func (a *app) agentClient(args []string) (handled bool, err error) {
 	return true, nil
 }
 
+// agentClientHook forwards a Claude Code hook to the daemon and prints its
+// answer. Like bp _hook itself it never fails the agent: a problem goes to
+// stderr, which Claude Code shows without stopping.
+func (a *app) agentClientHook(args []string) {
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, agentHookInputLimit+1))
+	if err != nil || len(data) > agentHookInputLimit {
+		return
+	}
+	response, err := agentsock.Call(a.ctx, a.agentSocketPath(), agentsock.Request{Op: "_hook", Args: args, Input: string(data)})
+	if err != nil {
+		fmt.Fprintln(a.err, "bp hook: agent socket:", err)
+		return
+	}
+	if response.Error != "" {
+		fmt.Fprintln(a.err, "bp hook:", response.Error)
+	}
+	fmt.Fprint(a.out, response.Out)
+}
+
+// agentHookInputLimit keeps a forwarded hook payload well inside the socket's
+// request limit. Claude Code's hook payloads are a few hundred bytes.
+const agentHookInputLimit = 512 << 10
+
 // writable reports whether this process may create files in dir, as the
 // kernel decides it (access(2) with the real uid, which is the caller's).
 func writable(dir string) bool {
 	return syscall.Access(dir, 2 /* W_OK */) == nil
+}
+
+// agentSocketHook answers a Claude Code hook of agent name (bp _hook claude,
+// docs/non-root-agents.md item 5): the messages queued for it at a turn
+// boundary, and its identity after /compact. Only the answer goes back: the
+// harness reads stdout as the hook's result, so errors stay in the daemon's
+// log.
+func (a *app) agentSocketHook(ctx context.Context, name string, args []string, input string) agentsock.Response {
+	if len(args) != 1 || args[0] != "claude" {
+		return agentsock.Response{Error: "only bp _hook claude is available to agents launched with --user"}
+	}
+	sub := *a
+	sub.ctx = ctx
+	sub.msgFrom = ""
+	sub.ownChannels = nil
+	sub.resolveSender = func() identity.Identity { return agentSocketIdentity(name) }
+	var out string
+	problems, _ := captureOutput(func(e *os.File) error {
+		out, _ = captureOutput(func(w *os.File) error {
+			sub.out, sub.err = w, e
+			sub.runHook("claude", name, []byte(input))
+			return nil
+		})
+		return nil
+	})
+	if strings.TrimSpace(out) == "" {
+		out = ""
+	}
+	return agentsock.Response{Out: out, Error: strings.TrimSpace(problems)}
 }
 
 // agentSocketPeek shows a pane to agent name only when it is its own or a

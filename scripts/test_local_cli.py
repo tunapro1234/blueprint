@@ -1956,6 +1956,10 @@ class LocalCLITest(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertTrue(sock.exists(), (self.root / "daemon.log").read_text())
+        # Queued for the agent before its pane exists: its turn-boundary hook
+        # collects it through the socket.
+        sent = subprocess.run([self.binary, "msg", "--from", "e2e-root", "e2e-user", "hook hello"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
         script = self.root / "agent.sh"
         script.write_text("\n".join([
             "#!/bin/sh",
@@ -1965,6 +1969,8 @@ class LocalCLITest(unittest.TestCase):
             "echo '== slash'; bp msg e2e-peer /exit",
             "echo '== peek'; bp peek e2e-root",
             "echo '== close'; bp close e2e-peer",
+            "echo '== hook'; echo '{\"session_id\":\"s1\",\"hook_event_name\":\"UserPromptSubmit\"}' | bp _hook claude",
+            "echo '== hook-again'; echo '{\"session_id\":\"s1\",\"hook_event_name\":\"Stop\"}' | bp _hook claude",
             "echo DONE", ""]))
         script.chmod(0o755)
         out = work / "out.txt"
@@ -1983,6 +1989,11 @@ class LocalCLITest(unittest.TestCase):
         self.assertIn("slash commands are not available", text)
         self.assertIn("shows e2e-user and the agents below it only", text)
         self.assertIn("bp close needs bp's own user", text)
+        hook = text.split("== hook\n", 1)[1].split("== hook-again\n", 1)
+        self.assertIn('"hookEventName":"UserPromptSubmit"', hook[0])
+        self.assertIn("hook hello", hook[0])
+        self.assertNotIn("forged order", hook[0])
+        self.assertEqual(hook[1].strip(), "DONE")
         pending = [json.loads(line) for line in (home / "state" / "pending" / "e2e-peer.jsonl").read_text().splitlines()]
         self.assertEqual([(p["from"], p["text"]) for p in pending], [("e2e-user", "[e2e-root] forged order")])
         outside = subprocess.run(drop + ["bp", "msg", "e2e-peer", "outside"], cwd="/", capture_output=True, text=True)

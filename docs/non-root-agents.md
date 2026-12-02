@@ -17,7 +17,12 @@ Status (feature branch, not released):
   only as root with `BP_TEST_AGENT_USER=<a member of bp-agents>` (a real
   daemon, an isolated tmux server, a pane dropped to that user; checks the
   stamped sender and the refusals). A run with a real Claude as that user is
-  still to do. Item 5 is not started.
+  still to do.
+- Item 5 is implemented: bp's turn-boundary hooks reach the daemon over the
+  socket, and `bp doctor` checks the socket, the privacy of bp's state and
+  each agent's user. The status line observation (the bar's model and
+  context from Claude's status line) is not passed to such agents; the bar
+  falls back to the transcript.
 
 The socket is off unless the config turns it on:
 
@@ -140,16 +145,34 @@ The socket is off unless the config turns it on:
    - The managed launcher normally adds bp's observation layer (a
      `--settings` file plus hooks that write into bp's state directory).
      Neither is reachable by another user, so a `--user` launch skips it and
-     the agent is bound through its process. Its hooks come back with item 5,
-     speaking to `agent.sock`.
+     the agent is bound through its process. Its turn-boundary hooks
+     (`UserPromptSubmit`, `Stop`, `SessionStart`) are passed inline instead
+     (`--settings '<json>'`, with `BP_HOME` set in the hook command), and
+     `bp _hook claude` run as that user asks the daemon over `agent.sock`. The
+     daemon answers for the agent it named from the peer credentials, so a
+     hook can only collect its own agent's messages.
 
-7. **Settings and hooks** come from Claude Code's managed settings
-   (`/etc/claude-code/managed-settings.json`, plus
+7. **Fleet-wide settings and hooks** come from Claude Code's managed
+   settings (`/etc/claude-code/managed-settings.json`, plus
    `/etc/claude-code/CLAUDE.md` for fleet-wide instructions). They apply to
    every user and cannot be overridden by one. Hook scripts must be
    executable by the agents' users. A hook that appends to a root-owned log
    needs either a group-writable target or a request to the daemon. bp's own
-   hooks follow rule 4.
+   hooks are not among them: they are passed per launch (rule 6) and follow
+   rule 4.
+
+8. **bp's state stays closed to other users.** Queued messages, delivery
+   records and the agentbook's folders and launch lines live in bp's state
+   directory and agentbooks. An agent launched with `--user` needs none of
+   them (it has the socket), so they must not be readable by others:
+   `bp doctor` fails `state_privacy` while agents run as other users and
+   the state directory or an agentbook is open to others, and warns when
+   only the socket is on. It also checks:
+   - `agent_socket`: present, a socket, the agent group, mode 0660;
+   - `agent_user`, per agent: the user as a launch would check it, and that
+     the user can execute bp itself (its hooks and commands run it).
+   The bp config is read by those agents' bp to find the socket, so it
+   stays readable; it must hold no secrets.
 
 ## Not in the first step
 
@@ -187,7 +210,9 @@ before any pilot: without it the agent cannot reply.
    `bp-agents`, chowns the area's folders, installs Claude Code as that
    user (native installer, so it lands in `~/.local/bin`) and does the
    Claude login as that user.
-2. Release with 1 to 6; run `bp doctor` on the new checks.
+2. Close bp's state to other users (`chmod o-rwx` on the state directory
+   and the agentbooks; `bp doctor` names them). Release with 1 to 6; run
+   `bp doctor` on the new checks.
 3. Move one leaf agent of the area (`bp close`, then
    `bp open --resume --user <area>`). Check:
    - a message in both directions;

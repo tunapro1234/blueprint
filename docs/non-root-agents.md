@@ -1,7 +1,7 @@
 # Non-root agents (design, 2026-12-02)
 
-Goal: an agent can run as an unprivileged Unix user (one user per *area*;
-groups for shared access) while keeping today's behaviour. The hierarchy
+Goal: an agent can run as an unprivileged Unix user (one user per *area*,
+which may be a whole branch of the hierarchy; groups for shared access) while keeping today's behaviour. The hierarchy
 stays as it is, messaging works in both directions, and a non-root agent
 cannot pose as another sender. Status: design only, nothing implemented.
 
@@ -14,6 +14,11 @@ cannot pose as another sender. Status: design only, nothing implemented.
        setpriv --reuid=<user> --regid=<group> --init-groups --reset-env \
          env <allow-listed vars> CLAUDE_CONFIG_DIR=<user's dir> claude ...
 
+   The launcher is one function chosen by the launch record, so a later
+   `systemd-run --uid=<user> --property=ReadWritePaths=<dir> --pty` box per
+   agent can replace `setpriv` without touching anything else; every rule
+   below holds for both, because both leave the harness as the pane's
+   process (the box through `--pty`) or its only child.
    `setpriv` execs, so the pane's process is the harness itself, and
    `PaneProcess`, binding and busy detection stay unchanged. The tmux socket
    directory is 0700 root, so the agent cannot `send-keys`, `capture-pane` or
@@ -78,7 +83,7 @@ cannot pose as another sender. Status: design only, nothing implemented.
 
 6. **Launch is recorded, so resume and repair keep the user.**
    - `bp open <name> <dir> --user <user>` stores `launch.user` in the
-     agentbook.
+     agentbook (later `launch.box` for the systemd form).
    - `bp open --resume`, `bp attach` revival and `bp update` restarts all
      reuse it.
    - Before launching, bp checks that:

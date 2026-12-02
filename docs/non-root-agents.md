@@ -28,12 +28,15 @@ Status (branch `dev-users`, not released):
   context from Claude's status line) is not passed to such agents; the bar
   falls back to the transcript.
 
-The socket is off unless the config turns it on:
+The socket is on wherever its group (`bp-agents`) exists: the system side
+makes that group only for agents launched with `--user`. The config can set
+it either way:
 
-    "agentSocket": {"enabled": true}
+    "agentSocket": {"enabled": false}
 
-`path` (default `/run/blueprint/agent.sock`) and `group` (default
-`bp-agents`) may be set too.
+`path` (default `/run/blueprint/agent.sock`) and `group` may be set too. A
+daemon never takes over a socket another daemon is listening on, and
+removes its own when it stops.
 
 ## Decisions
 

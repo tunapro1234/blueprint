@@ -28,7 +28,7 @@ func doctorAgentUserChecks(cfg bpconfig.Config, fleet book.Fleet, selected strin
 		}
 	}
 	sort.Strings(names)
-	enabled := cfg.AgentSocket != nil && cfg.AgentSocket.Enabled
+	enabled := agentSocketOn(cfg)
 	if !enabled && len(names) == 0 {
 		return nil
 	}
@@ -45,7 +45,7 @@ func doctorAgentUserChecks(cfg bpconfig.Config, fleet book.Fleet, selected strin
 	if !enabled {
 		checks = append(checks, doctorCheck{Name: "agent_socket", Related: names,
 			Detail: "agents launched with --user (" + strings.Join(names, ", ") + ") cannot send or receive hook deliveries: the agent socket is off",
-			Next:   `set "agentSocket": {"enabled": true} in the config and restart the daemon`})
+			Next:   `remove "agentSocket": {"enabled": false} from the config (or create the agent group) and restart the daemon`})
 	} else {
 		checks = append(checks, doctorAgentSocketCheck(path, group))
 	}

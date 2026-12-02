@@ -239,10 +239,12 @@ type CodexConfig struct {
 	Disabled bool `json:"disabled" yaml:"disabled"`
 }
 
-// AgentSocketConfig turns on the daemon's socket for agents launched as
-// another Unix user (docs/non-root-agents.md). Off unless enabled.
+// AgentSocketConfig shapes the daemon's socket for agents launched as
+// another Unix user (docs/non-root-agents.md).
 type AgentSocketConfig struct {
-	Enabled bool `json:"enabled" yaml:"enabled"`
+	// Enabled turns the socket on or off. Unset, it is on when the agent
+	// group exists on this machine (the system side made it for such agents).
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 	// Path defaults to /run/blueprint/agent.sock.
 	Path string `json:"path,omitempty" yaml:"path,omitempty"`
 	// Group may connect (mode 0660); defaults to bp-agents.

@@ -17,6 +17,7 @@ import (
 // Without the socket and without agents launched with --user, doctor says
 // nothing about them; one such agent with the socket off fails.
 func TestDoctorAgentUserChecksAppearOnlyWhenUsed(t *testing.T) {
+	noAgentGroup(t)
 	cfg := bpconfig.Config{StateDir: t.TempDir()}
 	os.Chmod(cfg.StateDir, 0o700)
 	fleet := book.Fleet{Agents: map[string]book.Agent{"plain": {Name: "plain"}}}
@@ -100,5 +101,41 @@ func TestOthersCanExecute(t *testing.T) {
 	os.Chmod(path, 0o750)
 	if othersCanExecute(path) {
 		t.Fatal("a file without other-x was accepted")
+	}
+}
+
+// noAgentGroup makes the agent group absent, so the socket is off by default.
+func noAgentGroup(t *testing.T) {
+	t.Helper()
+	old := agentSocketGroupExists
+	agentSocketGroupExists = func(string) bool { return false }
+	t.Cleanup(func() { agentSocketGroupExists = old })
+}
+
+// The socket is on by default where the agent group exists, and the config
+// turns it on or off explicitly either way.
+func TestAgentSocketOnByDefaultWhereTheGroupExists(t *testing.T) {
+	old := agentSocketGroupExists
+	t.Cleanup(func() { agentSocketGroupExists = old })
+	groups := map[string]bool{agentsock.DefaultGroup: true}
+	agentSocketGroupExists = func(name string) bool { return groups[name] }
+	on, off := true, false
+	for _, tc := range []struct {
+		name string
+		cfg  *bpconfig.AgentSocketConfig
+		want bool
+	}{
+		{"unset, group exists", nil, true},
+		{"unset, other group missing", &bpconfig.AgentSocketConfig{Group: "nosuch-group"}, false},
+		{"explicitly off", &bpconfig.AgentSocketConfig{Enabled: &off}, false},
+		{"explicitly on, group missing", &bpconfig.AgentSocketConfig{Enabled: &on, Group: "nosuch-group"}, true},
+	} {
+		if got := agentSocketOn(bpconfig.Config{AgentSocket: tc.cfg}); got != tc.want {
+			t.Errorf("%s: on=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+	delete(groups, agentsock.DefaultGroup)
+	if agentSocketOn(bpconfig.Config{}) {
+		t.Error("on without the agent group")
 	}
 }

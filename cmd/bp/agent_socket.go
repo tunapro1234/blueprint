@@ -15,6 +15,7 @@ import (
 
 	"blueprint/internal/agentsock"
 	"blueprint/internal/book"
+	bpconfig "blueprint/internal/config"
 	"blueprint/internal/identity"
 	bptmux "blueprint/internal/tmux"
 )
@@ -35,10 +36,32 @@ func (a *app) agentSocketGroup() string {
 	return agentsock.DefaultGroup
 }
 
+// agentSocketGroupExists is a seam for tests.
+var agentSocketGroupExists = func(name string) bool {
+	_, err := user.LookupGroup(name)
+	return err == nil
+}
+
+// agentSocketOn reports whether the daemon serves the agent socket: as the
+// config says, else whenever the agent group exists, since the system side
+// makes that group only for agents launched with --user.
+func agentSocketOn(cfg bpconfig.Config) bool {
+	group := agentsock.DefaultGroup
+	if c := cfg.AgentSocket; c != nil {
+		if c.Enabled != nil {
+			return *c.Enabled
+		}
+		if c.Group != "" {
+			group = c.Group
+		}
+	}
+	return agentSocketGroupExists(group)
+}
+
 // startAgentSocket serves the socket agents launched with --user talk to
 // (docs/non-root-agents.md), when enabled in the config.
 func (a *app) startAgentSocket(ctx context.Context, logger *log.Logger) {
-	if a.config.AgentSocket == nil || !a.config.AgentSocket.Enabled {
+	if !agentSocketOn(a.config) {
 		return
 	}
 	listener, err := agentsock.Listen(a.agentSocketPath(), a.agentSocketGroup())

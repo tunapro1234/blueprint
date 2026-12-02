@@ -939,6 +939,12 @@ func (c *Client) sessionsWithAttachments(ctx context.Context) ([]SessionAttachme
 	if err != nil {
 		return nil, false, err
 	}
+	// A boxed agent's pane runs systemd-run; its harness is the unit's main
+	// process. Every reader of this listing (the daemon's bar renderer,
+	// status snapshots) wants the harness, as PaneProcess gives.
+	for i := range sessions {
+		sessions[i].Process = boxedProcess(sessions[i].Name, sessions[i].Process)
+	}
 	return sessions, true, nil
 }
 

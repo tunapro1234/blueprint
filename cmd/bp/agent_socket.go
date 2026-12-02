@@ -71,6 +71,18 @@ func (a *app) agentSocketHandle(ctx context.Context, peer agentsock.Peer, reques
 		return a.agentSocketWA(ctx, name, request.Args)
 	case "qstat", "qcancel", "qclear":
 		return a.agentSocketQueue(ctx, name, request.Op, request.Args)
+	case "status", "tree":
+		// The plain views only: names, states and parents. Their flags add
+		// folders, transcripts or other agents' details.
+		if len(request.Args) != 0 {
+			return agentsock.Response{Error: "bp " + request.Op + " takes no options over the agent socket"}
+		}
+		if request.Op == "tree" {
+			return a.runAs(ctx, agentSocketIdentity(name), func(sub *app) error { return sub.tree(nil) })
+		}
+		return a.runAs(ctx, agentSocketIdentity(name), func(sub *app) error { return sub.status(nil) })
+	case "peek":
+		return a.agentSocketPeek(ctx, name, request.Args)
 	default:
 		return agentsock.Response{Error: fmt.Sprintf("%q is not available to agents launched with --user", request.Op)}
 	}
@@ -257,7 +269,7 @@ func agentSocketIdentity(name string) identity.Identity {
 
 // agentSocketCommands are the commands a caller that cannot write bp's state
 // sends to the agent socket instead.
-var agentSocketCommands = map[string]bool{"msg": true, "whoami": true, "wa": true, "qstat": true, "qcancel": true, "qclear": true}
+var agentSocketCommands = map[string]bool{"msg": true, "whoami": true, "wa": true, "qstat": true, "qcancel": true, "qclear": true, "status": true, "tree": true, "peek": true}
 
 // agentClientMode reports whether this bp runs as a user that cannot write
 // the installation's state (an agent launched with --user) while the agent
@@ -281,7 +293,7 @@ func (a *app) agentClient(args []string) (handled bool, err error) {
 		return false, nil
 	}
 	if !agentSocketCommands[args[0]] {
-		return true, fmt.Errorf("bp %s needs bp's own user; an agent launched with --user can use: bp msg, bp whoami, bp wa send, bp qstat, bp qcancel, bp qclear", args[0])
+		return true, fmt.Errorf("bp %s needs bp's own user; an agent launched with --user can use: bp msg, bp whoami, bp wa send, bp qstat, bp qcancel, bp qclear, bp status, bp tree, bp peek (own subtree)", args[0])
 	}
 	response, err := agentsock.Call(a.ctx, a.agentSocketPath(), agentsock.Request{Op: args[0], Args: args[1:]})
 	if err != nil {
@@ -300,4 +312,25 @@ func (a *app) agentClient(args []string) (handled bool, err error) {
 // kernel decides it (access(2) with the real uid, which is the caller's).
 func writable(dir string) bool {
 	return syscall.Access(dir, 2 /* W_OK */) == nil
+}
+
+// agentSocketPeek shows a pane to agent name only when it is its own or a
+// descendant's.
+func (a *app) agentSocketPeek(ctx context.Context, name string, args []string) agentsock.Response {
+	if len(args) < 1 || len(args) > 2 {
+		return agentsock.Response{Error: "usage: bp peek <name> [n]"}
+	}
+	target, err := a.resolveNativeTarget(args[0])
+	if err != nil {
+		return agentsock.Response{Error: err.Error()}
+	}
+	fleet, err := book.LoadFleet(book.Paths(a.config.Agentbooks))
+	if err != nil {
+		return agentsock.Response{Error: "agentbook unreadable: " + err.Error()}
+	}
+	if target != name && !fleet.IsDescendant(target, name) {
+		return agentsock.Response{Error: "bp peek over the agent socket shows " + name + " and the agents below it only"}
+	}
+	args = append([]string{target}, args[1:]...)
+	return a.runAs(ctx, agentSocketIdentity(name), func(sub *app) error { return sub.peek(args) })
 }

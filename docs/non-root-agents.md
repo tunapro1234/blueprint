@@ -10,8 +10,9 @@ Status (feature branch, not released):
   scan other users' `projects/`.
 - Item 3 is implemented: `msg`, `wa send`, and `qstat`/`qcancel`/`qclear` on
   the caller's own queue channels (`qstat` also on channels sent to it).
-- Item 4: `whoami` and the CLI switch are implemented; `status`, `tree`,
-  `q` and `peek` are not yet.
+- Item 4 is implemented: `whoami`, plain `status` and `tree` (no options),
+  `peek` of the caller and its descendants, and the CLI switch. `q` is not
+  offered.
 - Items 5 and 6 are not started.
 
 The socket is off unless the config turns it on:

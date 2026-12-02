@@ -157,3 +157,25 @@ func TestAgentSocketWASignsAsCaller(t *testing.T) {
 		t.Fatalf("outgoing %s", data)
 	}
 }
+
+// peek over the socket is limited to the caller's own subtree, and the
+// status views take no options.
+func TestAgentSocketReadScope(t *testing.T) {
+	a, _ := agentSocketFixture(t)
+	peer := agentsock.Peer{PID: 500, UID: 1001}
+	call := func(op string, args ...string) agentsock.Response {
+		return a.agentSocketHandle(context.Background(), peer, agentsock.Request{Op: op, Args: args})
+	}
+	if r := call("peek", "plain"); !strings.Contains(r.Error, "shows area-w and the agents below it only") {
+		t.Fatalf("peek of a sibling: %+v", r)
+	}
+	if r := call("peek", "server-main"); !strings.Contains(r.Error, "below it only") {
+		t.Fatalf("peek of the parent: %+v", r)
+	}
+	if r := call("status", "--json"); !strings.Contains(r.Error, "takes no options") {
+		t.Fatalf("status --json: %+v", r)
+	}
+	if r := call("tree", "--all"); !strings.Contains(r.Error, "takes no options") {
+		t.Fatalf("tree --all: %+v", r)
+	}
+}

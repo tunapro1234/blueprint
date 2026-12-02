@@ -976,8 +976,7 @@ func (a *app) managedFleetLaunch(name string, opts bptmux.OpenOptions) (bptmux.O
 	if opts.Codex {
 		harness = "codex"
 	}
-	opts.Launcher = managedLauncherEnv(a.config.Home)
-	opts.Launcher += " " + quoteShell(self) + " _open-session " + quoteShell(name) + " " + harness
+	opts.Launcher = managedLauncher(a.config.Home, self, name, harness, opts.User)
 	return opts, nil
 }
 

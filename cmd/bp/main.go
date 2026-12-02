@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -73,7 +74,8 @@ bp book [--json]              # configured books and coordinator
 bp config path|check           # settings file location / validation
 bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes> [arguments...]
                               # bp open also accepts --opencode for managed sessions
-bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]
+bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [--user <login>|--no-user] [-- <native flags>]
+                             # --user: run a Claude agent as that Unix user (docs/non-root-agents.md); --no-user: back to bp's own
 bp attach <agent> [--no-revive] # attach live or revive from its recorded launch
 bp attach <agent>@<server>      # delegate the same command to a registered remote
 bp schema export [<project-dir>] [--lead <agent>]
@@ -1526,7 +1528,7 @@ func unverifiedCause(err error) string {
 
 func (a *app) open(args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]")
+		return fmt.Errorf("usage: bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [--user <login>|--no-user] [-- <native flags>]")
 	}
 	name, dir := args[0], args[1]
 	if err := book.RequireUnarchived(a.config.Agentbooks, name); err != nil {
@@ -1553,6 +1555,9 @@ func (a *app) open(args []string) error {
 		opts.Legacy = a.config.Legacy
 		opts.Resume = opts.ResumeID != ""
 	}
+	// The user the agent last ran as: a change moves its transcript (below).
+	previousUser := opts.User
+	userChosen := false
 	harness := ""
 	resumeRequested, threadExplicit, freshRequested := false, false, false
 	rebind, adopt, allowCodex := false, false, false
@@ -1639,6 +1644,23 @@ func (a *app) open(args []string) error {
 			}
 			accountSelector = args[index+1]
 			index++
+		case "--user":
+			// Run the agent as this Unix user (docs/non-root-agents.md). Kept in
+			// the launch record, so later reopens and restarts keep it.
+			if index+1 >= len(args) || args[index+1] == "" {
+				return fmt.Errorf("--user requires a login name")
+			}
+			if userChosen {
+				return fmt.Errorf("--user/--no-user may only be given once")
+			}
+			opts.User, userChosen = args[index+1], true
+			index++
+		case "--no-user":
+			// Back to bp's own user.
+			if userChosen {
+				return fmt.Errorf("--user/--no-user may only be given once")
+			}
+			opts.User, userChosen = "", true
 		case "--role":
 			if index+1 >= len(args) {
 				return fmt.Errorf("--role requires a role text")
@@ -1677,6 +1699,9 @@ func (a *app) open(args []string) error {
 		return err
 	}
 	accountBindingValue := ""
+	if accountSelector != "" && opts.User != "" {
+		return fmt.Errorf("--account does not apply to an agent launched with --user: it uses that user's own Claude login")
+	}
 	if accountSelector != "" {
 		if launchHarnessName(opts) != "claude" {
 			return fmt.Errorf("--account binds a Claude account; %s is opened as %s", name, launchHarnessName(opts))
@@ -1882,10 +1907,14 @@ func (a *app) open(args []string) error {
 		if err != nil {
 			return err
 		}
-		opts.Launcher = managedLauncherEnv(a.config.Home)
-		opts.Launcher += " " + quoteShell(self) + " _open-session " + quoteShell(name) + " " + managedHarness
+		opts.Launcher = managedLauncher(a.config.Home, self, name, managedHarness, opts.User)
 	}
 	opts.RemoteControl = a.config.RemoteControlOnOpen
+	if opts.User != previousUser && opts.Resume && launchHarnessName(opts) == "claude" {
+		if err := moveSessionForUser(dir, name, opts.ResumeID, previousUser, opts.User, a.out); err != nil {
+			return err
+		}
+	}
 	if err := a.tmux.Open(a.ctx, name, dir, opts, func(text string) { fmt.Fprintln(a.out, text) }); err != nil {
 		// Roll back only while tmux can still be believed. A cancelled or timed-out
 		// open cannot ask it anything (HasSession reports "no" for an unreachable
@@ -4744,4 +4773,36 @@ func (a *app) remote(args []string) error {
 		fmt.Fprintf(a.out, "        %d unverified (inspect with bp peek)\n", unverified)
 	}
 	return nil
+}
+
+// moveSessionForUser copies an agent's conversation into the Claude projects
+// root of the user it is reopened as, so --resume finds it there. The
+// original stays where it was; only this copy is written for another user.
+func moveSessionForUser(dir, name, resumeID, from, to string, out io.Writer) error {
+	src, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootForUser(from), dir, name, resumeID)
+	if err != nil {
+		return fmt.Errorf("move %s to %s: find its conversation: %w", name, userLabel(to), err)
+	}
+	var owner *bptmux.AgentUser
+	if to != "" {
+		u, err := bptmux.LookupAgentUser(to)
+		if err != nil {
+			return err
+		}
+		owner = &u
+	}
+	dst, err := bptmux.CopySessionForLaunch(src, bptmux.ClaudeProjectsRootForUser(to), dir, owner)
+	if err != nil {
+		return fmt.Errorf("move %s to %s: copy its conversation: %w", name, userLabel(to), err)
+	}
+	fmt.Fprintf(out, "%s: conversation copied for %s: %s (the original stays at %s)\n", name, userLabel(to), dst, src)
+	return nil
+}
+
+// userLabel names a launch user for messages.
+func userLabel(user string) string {
+	if user == "" {
+		return "bp's own user"
+	}
+	return "user " + user
 }

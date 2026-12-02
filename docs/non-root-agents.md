@@ -3,7 +3,12 @@
 Goal: an agent can run as an unprivileged Unix user (one user per *area*,
 which may be a whole branch of the hierarchy; groups for shared access) while keeping today's behaviour. The hierarchy
 stays as it is, messaging works in both directions, and a non-root agent
-cannot pose as another sender. Status: design only, nothing implemented.
+cannot pose as another sender.
+
+Status (feature branch, not released): items 1 and 2 below are implemented,
+except that `bp tokens` does not yet scan other users' `projects/`. The
+agent socket (3) and everything after it are not. Until 3 lands an agent
+launched with `--user` receives messages but cannot send any.
 
 ## Decisions
 
@@ -11,8 +16,8 @@ cannot pose as another sender. Status: design only, nothing implemented.
    gets its own pane in that server, and its process drops privileges at
    exec:
 
-       setpriv --reuid=<user> --regid=<group> --init-groups --reset-env \
-         env <allow-listed vars> CLAUDE_CONFIG_DIR=<user's dir> claude ...
+       setpriv --reuid=<uid> --regid=<gid> --init-groups --reset-env \
+         env PATH=<home>/.local/bin:/usr/local/bin:/usr/bin:/bin <allow-listed vars> claude ...
 
    The launcher is one function chosen by the launch record, so a later
    `systemd-run --uid=<user> --property=ReadWritePaths=<dir> --pty` box per
@@ -29,8 +34,15 @@ cannot pose as another sender. Status: design only, nothing implemented.
    every tmux call in bp would need a socket per session, and an agent that
    owns its server can type into its siblings' panes.
    `--reset-env` matters: the root tmux global environment must not leak into
-   the agent. bp passes a short allow-list (TERM, LANG, COLORTERM and
-   configured `CLAUDE_CODE_*` variables) plus the user's `CLAUDE_CONFIG_DIR`.
+   the agent. setpriv keeps TERM and sets HOME, USER, LOGNAME and SHELL from
+   the user's passwd entry; bp adds PATH (the user's `~/.local/bin` first) and
+   passes LANG, LC_ALL and COLORTERM from its own environment. Nothing else
+   is passed: fleet-wide variables for every user go into the managed
+   settings' `env` (rule 7). The user's Claude data stays in its default
+   `~/.claude`.
+   The claude binary must be on that PATH. Claude Code's native installer,
+   run once as the user, puts it in `~/.local/bin` and keeps it updated for
+   that user; root's own install under `/root` is not reachable.
 
 2. **Every write a non-root agent makes goes through the daemon.**
    - The daemon listens on a second Unix socket, `/run/blueprint/agent.sock`,
@@ -89,19 +101,30 @@ cannot pose as another sender. Status: design only, nothing implemented.
      agentbook (later `launch.box` for the systemd form).
    - `bp open --resume`, `bp attach` revival and `bp update` restarts all
      reuse it.
+   - `bp open <name> <dir> --no-user` moves it back to bp's own user.
    - Before launching, bp checks that:
      - the user exists,
      - the user is in `bp-agents`,
-     - the user is not root,
-     - the working directory is writable by that user.
+     - the user is neither root nor bp's own user,
+     - running as that user, `claude` is on its PATH and the working
+       directory is writable (a probe run under setpriv, so ACLs and group
+       modes count as they really apply).
 
      If any check fails, bp refuses with the reason. bp never runs `useradd`,
      `chown` or `chmod`; the OS side prepares all of that.
-   Moving an existing agent (`--resume --user`, or back without `--user`)
+   Moving an existing agent (`--resume --user`, or back with `--no-user`)
    needs its conversation where the new user's Claude looks for it. bp copies
    the session's transcript (and its continuation chain) into the target
    config root's `projects/`, owned by the target user, and keeps the
-   original. That copy is the only file bp writes for another user.
+   original. A newer copy already at the destination is kept, an older one
+   (left by an earlier move) is replaced. That copy, and any folders it
+   needs under the user's `~/.claude`, are the only files bp writes for
+   another user.
+   - The managed launcher normally adds bp's observation layer (a
+     `--settings` file plus hooks that write into bp's state directory).
+     Neither is reachable by another user, so a `--user` launch skips it and
+     the agent is bound through its process. Its hooks come back with item 5,
+     speaking to `agent.sock`.
 
 7. **Settings and hooks** come from Claude Code's managed settings
    (`/etc/claude-code/managed-settings.json`, plus
@@ -144,8 +167,9 @@ before any pilot: without it the agent cannot reply.
 ## Pilot sequence
 
 1. The OS side creates the area user and group, adds the user to
-   `bp-agents`, chowns the area's folders and does the Claude login as that
-   user.
+   `bp-agents`, chowns the area's folders, installs Claude Code as that
+   user (native installer, so it lands in `~/.local/bin`) and does the
+   Claude login as that user.
 2. Release with 1 to 6; run `bp doctor` on the new checks.
 3. Move one leaf agent of the area (`bp close`, then
    `bp open --resume --user <area>`). Check:
@@ -155,6 +179,6 @@ before any pilot: without it the agent cannot reply.
    - one restart.
 4. Then the rest of the area, then the next area.
 
-Rollback: reopen with `--resume` without `--user`. bp copies the transcript
+Rollback: reopen with `--resume --no-user`. bp copies the transcript
 back, so the conversation continues. The files stay chowned until the OS
 side reverts them.

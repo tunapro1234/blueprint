@@ -304,8 +304,8 @@ func switchMessage(d claudeacct.Decision, to claudeacct.Slot) string {
 // which account pays for it.
 func (s *Service) keepaliveAccount(fleet book.Fleet, name string, opts *bptmux.OpenOptions) {
 	opts.ClaudeAccount, opts.ClaudeConfigDir = "", ""
-	if opts.Codex || opts.Hermes || opts.OpenCode {
-		return
+	if opts.Codex || opts.Hermes || opts.OpenCode || opts.User != "" {
+		return // an agent run as another user has that user's own login
 	}
 	binding, _ := fleet.EffectiveClaudeAccount(name)
 	if binding == "" || s.config.StateDir == "" {

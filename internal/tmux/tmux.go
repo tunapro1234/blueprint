@@ -2966,8 +2966,26 @@ func (o OpenOptions) Validate() error {
 	if o.ResumeID != "" && !codexThreadID.MatchString(o.ResumeID) {
 		return fmt.Errorf("invalid session/thread id")
 	}
+	if o.User != "" {
+		if !agentUserName.MatchString(o.User) {
+			return fmt.Errorf("--user %q is not a login name", o.User)
+		}
+		if o.Codex || o.Hermes || o.OpenCode {
+			return fmt.Errorf("--user launches Claude agents only")
+		}
+		if o.ClaudeConfigDir != "" || o.ClaudeAccount != "" {
+			return fmt.Errorf("an agent launched with --user uses that user's own Claude login; --account does not apply")
+		}
+	}
 	return nil
 }
+
+// Seams for tests: resolving and probing a launch user touches the user
+// database and runs setpriv.
+var (
+	lookupLaunchUser = LookupAgentUser
+	checkLaunchUser  = CheckAgentUser
+)
 
 func boolCount(values ...bool) int {
 	count := 0
@@ -3403,6 +3421,16 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	if opts.Codex && opts.Resume && opts.ResumeID == "" {
 		return fmt.Errorf("Codex resume requires a verified thread id")
 	}
+	var launchUser AgentUser
+	if opts.User != "" {
+		var err error
+		if launchUser, err = lookupLaunchUser(opts.User); err != nil {
+			return err
+		}
+		if err := checkLaunchUser(ctx, launchUser, dir); err != nil {
+			return err
+		}
+	}
 	created := false
 	if c.HasSession(ctx, session) && c.paneDead(ctx, session) {
 		// A managed launcher keeps the final frame (remain-on-exit) after the
@@ -3516,6 +3544,12 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	// Prefixed after the flag splice so the profile path is never taken for
 	// the binary.
 	command = ClaudeConfigPrefix(opts) + command
+	if opts.User != "" {
+		// Dropped to the agent's user last, so the harness and its assignments
+		// all run under it; the alias bypass below then guards setpriv.
+		command = launchUser.LaunchPrefix() + " " + command
+		bin = "setpriv"
+	}
 	// A brand-new Codex may not persist a rollout until its first user turn.
 	// Supply that first prompt through the native CLI, before a user can type
 	// into the TUI, instead of waiting for transcript evidence it must create.

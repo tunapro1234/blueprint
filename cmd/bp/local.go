@@ -434,10 +434,19 @@ func (a *app) managedSession(args []string) error {
 	if len(args) != 3 || (args[1] != "codex" && args[1] != "claude" && args[1] != "opencode") || !identity.ValidName(args[0]) {
 		return fmt.Errorf("invalid managed session")
 	}
-	extra, path, err := a.prepareLocalObservation(args[1], nil)
-	if err != nil {
-		return err
+	var extra []string
+	var err error
+	path := ""
+	if os.Getenv("BP_AGENT_USER") == "" {
+		if extra, path, err = a.prepareLocalObservation(args[1], nil); err != nil {
+			return err
+		}
 	}
+	// An agent launched as another user gets no observation layer yet: its
+	// hooks would write into bp's own state directory. It is bound through its
+	// process instead (bptmux.ClaudeProjectsRootFor), and its hooks will speak
+	// to the daemon's agent socket.
+	os.Unsetenv("BP_AGENT_USER")
 	command := args[2]
 	// Claude observes through its --settings layer (a SessionStart hook and the
 	// status line), which bp open never passed: its panes had no run file and

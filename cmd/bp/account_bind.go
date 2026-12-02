@@ -61,6 +61,12 @@ func (a *app) applyLaunchAccount(binding string, opts *bptmux.OpenOptions) error
 	if opts.Codex || opts.Hermes || opts.OpenCode {
 		return nil
 	}
+	if opts.User != "" {
+		// An agent launched as another user runs on that user's own Claude
+		// login; bp's account profiles are root's and are never shared with it
+		// (docs/non-root-agents.md). An inherited binding does not apply.
+		return nil
+	}
 	if binding == "" || strings.EqualFold(binding, claudeacct.DefaultAccount) {
 		return nil
 	}
@@ -99,6 +105,18 @@ func managedLauncherEnv(home string) string {
 		}
 	}
 	return launcher
+}
+
+// managedLauncher is the full managed launcher for agent name: the env
+// prefix, then bp _open-session. An agent launched as another user is marked
+// with BP_AGENT_USER so the session skips bp's observation layer, whose
+// settings file and run directory belong to bp's own user.
+func managedLauncher(home, self, name, harness, user string) string {
+	launcher := managedLauncherEnv(home)
+	if user != "" {
+		launcher += " BP_AGENT_USER=" + quoteShell(user)
+	}
+	return launcher + " " + quoteShell(self) + " _open-session " + quoteShell(name) + " " + harness
 }
 
 func (a *app) accountBind(m *claudeacct.Manager, args []string) error {

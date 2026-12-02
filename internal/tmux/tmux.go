@@ -3262,6 +3262,9 @@ func launchWait(pane string) string {
 	case strings.Contains(lower, "resume from summary") || strings.Contains(lower, "resume full session"):
 		return "resume choice"
 	case strings.Contains(lower, "enter to confirm") || strings.Contains(lower, "esc to cancel"):
+		if title, ok := ClaudeChoiceScreen(pane); ok {
+			return "Claude choice screen \"" + title + "\""
+		}
 		return "an interactive prompt"
 	}
 	return ""
@@ -3632,7 +3635,23 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	}
 	progress("harness ready")
 	c.Sleep(time.Second)
-	if !opts.Codex && !opts.Hermes && !opts.OpenCode && !opts.RemoteControl && opts.Resume {
+	// A choice screen Claude draws at start-up (2.1.334: "Autocompact now
+	// defaults to 400k tokens") sits where the composer would be. Its answer
+	// changes the person's settings, so bp presses nothing: it says so, and the
+	// startup commands and onboarding prompt, which could only fail on it, are
+	// not sent.
+	choice := ""
+	if !opts.Codex && !opts.Hermes && !opts.OpenCode {
+		if pane, err := c.Capture(ctx, session); err == nil {
+			if title, ok := ClaudeChoiceScreen(pane); ok {
+				choice = title
+				if warn != nil {
+					warn("WARNING: " + session + " is showing a Claude choice screen (\"" + title + "\"); bp does not answer it. Answer it in the pane (bp attach " + session + "); messages wait in the queue until then. Startup commands and the onboarding prompt were not sent.")
+				}
+			}
+		}
+	}
+	if choice == "" && !opts.Codex && !opts.Hermes && !opts.OpenCode && !opts.RemoteControl && opts.Resume {
 		// Remote Control is off by default, but a resumed session that was
 		// connected reconnects on its own (its banner then reads "· /rc").
 		// Disconnect it so the default holds after every resume.
@@ -3648,7 +3667,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 			c.Sleep(2 * time.Second)
 		}
 	}
-	if !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.RemoteControl {
+	if choice == "" && !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.RemoteControl {
 		c.sendStartupCommand(ctx, session, "/remote-control")
 		// When RC is already active (a resumed session reconnects on its own)
 		// the command opens the Continue/Disconnect menu instead of just
@@ -3681,7 +3700,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 			warn("WARNING: " + session + " requested --no-sandbox but the pane command is still \"bwrap\": CODEX_BWRAPPED=1 did not reach the command. In this state the agent cannot run commands in a non-git directory; close it with bp close " + session + " and try reopening it.")
 		}
 	}
-	if !opts.NoPrompt && !nativeOnboarding {
+	if choice == "" && !opts.NoPrompt && !nativeOnboarding {
 		if err := c.Send(ctx, session, OnboardingPrompt(session)); err != nil {
 			if warn != nil {
 				warn("WARNING: could not send onboarding prompt: " + err.Error())

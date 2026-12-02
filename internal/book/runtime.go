@@ -98,6 +98,8 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 		a.State, a.Source, a.Reason = "blocked", "pane", bptmux.BlockedByPermission+" ("+summary+")"
 	} else if bptmux.OpenRemoteControlMenu(pane) {
 		a.State, a.Source, a.Reason = "blocked", "pane", bptmux.BlockedByRemoteMenu
+	} else if title, ok := bptmux.ClaudeChoiceScreen(pane); ok {
+		a.State, a.Source, a.Reason = "blocked", "pane", bptmux.BlockedByClaudeChoice+" ("+title+")"
 	} else if bptmux.Dialog(pane) {
 		a.State, a.Source, a.Reason = "blocked", "pane", "dialog or navigation/search input"
 	}

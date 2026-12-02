@@ -238,3 +238,28 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	}
 	return response, nil
 }
+
+// UnitAgentOf names the boxed agent pid runs in: the agent of the systemd
+// unit bp-agent-<name>.service in pid's cgroup path (read under procRoot).
+// The cgroup is set by root when the box starts and a process cannot leave
+// it, so like the pane ancestry it names the caller's agent for certain.
+func UnitAgentOf(procRoot string, pid int) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		_, path, ok := strings.Cut(line, "::")
+		if !ok {
+			continue
+		}
+		for _, part := range strings.Split(path, "/") {
+			if name, ok := strings.CutPrefix(part, "bp-agent-"); ok {
+				if name, ok = strings.CutSuffix(name, ".service"); ok && name != "" {
+					return name, true
+				}
+			}
+		}
+	}
+	return "", false
+}

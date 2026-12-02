@@ -239,3 +239,37 @@ func TestAgentUserHookSettings(t *testing.T) {
 		}
 	}
 }
+
+// A boxed caller is named by the bp-agent-<name>.service unit in its cgroup,
+// not by a pane in its ancestry; its user must be the one the agentbook
+// records or the box profile names.
+func TestAgentSocketBoxedCaller(t *testing.T) {
+	a, _ := agentSocketFixture(t)
+	for pid, unit := range map[int]string{900: "area-w", 901: "plain", 902: "nosuchbox-zz"} {
+		p := filepath.Join(agentSocketProc, strconv.Itoa(pid))
+		os.MkdirAll(p, 0o755)
+		os.WriteFile(filepath.Join(p, "status"), []byte("PPid:\t1\n"), 0o644)
+		os.WriteFile(filepath.Join(p, "cgroup"), []byte("0::/system.slice/bp-agent-"+unit+".service\n"), 0o644)
+	}
+	old := agentSocketBoxProfile
+	t.Cleanup(func() { agentSocketBoxProfile = old })
+	profiles := map[string]string{}
+	agentSocketBoxProfile = func(name string) (string, bool) { u, ok := profiles[name]; return u, ok }
+	ctx := context.Background()
+	if name, err := a.agentSocketCaller(ctx, agentsock.Peer{PID: 900, UID: 1001}); err != nil || name != "area-w" {
+		t.Fatalf("boxed area-w: %q %v", name, err)
+	}
+	if _, err := a.agentSocketCaller(ctx, agentsock.Peer{PID: 900, UID: 1002}); err == nil || !strings.Contains(err.Error(), "does not run as user other") {
+		t.Fatalf("other user in area-w's box: %v", err)
+	}
+	if _, err := a.agentSocketCaller(ctx, agentsock.Peer{PID: 901, UID: 1001}); err == nil {
+		t.Fatal("box of an agent without a user accepted")
+	}
+	profiles["plain"] = "probe"
+	if name, err := a.agentSocketCaller(ctx, agentsock.Peer{PID: 901, UID: 1001}); err != nil || name != "plain" {
+		t.Fatalf("profiled box: %q %v", name, err)
+	}
+	if _, err := a.agentSocketCaller(ctx, agentsock.Peer{PID: 902, UID: 1001}); err == nil || !strings.Contains(err.Error(), "not an agent") {
+		t.Fatalf("unknown box: %v", err)
+	}
+}

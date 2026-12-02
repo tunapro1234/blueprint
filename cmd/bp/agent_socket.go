@@ -16,6 +16,7 @@ import (
 	"blueprint/internal/agentsock"
 	"blueprint/internal/book"
 	"blueprint/internal/identity"
+	bptmux "blueprint/internal/tmux"
 )
 
 // agentSocketPath and agentSocketGroup are the configured socket and group,
@@ -92,8 +93,9 @@ func (a *app) agentSocketHandle(ctx context.Context, peer agentsock.Peer, reques
 
 // agentSocketPanes, agentSocketProc and agentSocketUser are seams for tests.
 var (
-	agentSocketProc = "/proc"
-	agentSocketUser = func(uid int) (string, error) {
+	agentSocketBoxProfile = bptmux.BoxProfileUser
+	agentSocketProc       = "/proc"
+	agentSocketUser       = func(uid int) (string, error) {
 		u, err := user.LookupId(strconv.Itoa(uid))
 		if err != nil {
 			return "", err
@@ -112,6 +114,11 @@ func (a *app) agentSocketCaller(ctx context.Context, peer agentsock.Peer) (strin
 	username, err := agentSocketUser(peer.UID)
 	if err != nil {
 		return "", fmt.Errorf("uid %d has no user name", peer.UID)
+	}
+	// A boxed agent runs in its own systemd unit, outside the pane's process
+	// tree: the unit in its cgroup names it.
+	if name, ok := agentsock.UnitAgentOf(agentSocketProc, peer.PID); ok {
+		return a.agentSocketBoxedCaller(name, username)
 	}
 	var panes map[int]string
 	if a.agentSocketPanes != nil {
@@ -138,6 +145,29 @@ func (a *app) agentSocketCaller(ctx context.Context, peer agentsock.Peer) (strin
 	}
 	if agent.Launch.User != username {
 		return "", fmt.Errorf("pane %s runs as user %s, but the caller is user %s", name, agent.Launch.User, username)
+	}
+	return name, nil
+}
+
+// agentSocketBoxedCaller accepts the agent of a box unit when the caller's
+// user is the one it runs as: recorded in the agentbook (bp open --user), or
+// named by the box profiles, which the system side owns.
+func (a *app) agentSocketBoxedCaller(name, username string) (string, error) {
+	fleet, err := book.LoadFleet(book.Paths(a.config.Agentbooks))
+	if err != nil {
+		return "", fmt.Errorf("agentbook unreadable: %v", err)
+	}
+	agent, known := fleet.Agents[name]
+	if !known {
+		return "", fmt.Errorf("box %s is not an agent in the agentbook", name)
+	}
+	recorded := ""
+	if agent.Launch != nil {
+		recorded = agent.Launch.User
+	}
+	profiled, _ := agentSocketBoxProfile(name)
+	if recorded != username && profiled != username {
+		return "", fmt.Errorf("box %s does not run as user %s", name, username)
 	}
 	return name, nil
 }

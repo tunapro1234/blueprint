@@ -138,3 +138,19 @@ print(s.makefile().readline().strip())`
 		}
 	}
 }
+
+func TestUnitAgentOf(t *testing.T) {
+	proc := t.TempDir()
+	for pid, cgroup := range map[int]string{1: "0::/system.slice/bp-agent-area-w.service\n", 2: "0::/user.slice/user-0.slice/session-3.scope\n", 3: "0::/system.slice/bp-agent-.service\n"} {
+		os.MkdirAll(filepath.Join(proc, strconv.Itoa(pid)), 0o755)
+		os.WriteFile(filepath.Join(proc, strconv.Itoa(pid), "cgroup"), []byte(cgroup), 0o644)
+	}
+	if name, ok := UnitAgentOf(proc, 1); !ok || name != "area-w" {
+		t.Fatalf("boxed: %q %v", name, ok)
+	}
+	for _, pid := range []int{2, 3, 4} {
+		if name, ok := UnitAgentOf(proc, pid); ok {
+			t.Fatalf("pid %d named %q", pid, name)
+		}
+	}
+}

@@ -5,7 +5,7 @@ which may be a whole branch of the hierarchy; groups for shared access) while ke
 stays as it is, messaging works in both directions, and a non-root agent
 cannot pose as another sender.
 
-Status (feature branch, not released):
+Status (branch `dev-users`, not released):
 - Items 1 and 2 below are implemented; `bp tokens` also counts the
   `projects/` of every user an agentbook launches an agent as.
 - Item 3 is implemented: `msg`, `wa send`, and `qstat`/`qcancel`/`qclear` on
@@ -18,6 +18,10 @@ Status (feature branch, not released):
   daemon, an isolated tmux server, a pane dropped to that user; checks the
   stamped sender and the refusals). A run with a real Claude as that user is
   still to do.
+- The systemd box launch (rule 1) and the cgroup identity of a boxed
+  caller (rule 2) are implemented; `/opt/claude/bin`, a shared install by
+  the system side, is on the agent user's PATH after its own
+  `~/.local/bin`.
 - Item 5 is implemented: bp's turn-boundary hooks reach the daemon over the
   socket, and `bp doctor` checks the socket, the privacy of bp's state and
   each agent's user. The status line observation (the bar's model and
@@ -40,14 +44,25 @@ The socket is off unless the config turns it on:
        setpriv --reuid=<uid> --regid=<gid> --init-groups --reset-env \
          env PATH=<home>/.local/bin:/usr/local/bin:/usr/bin:/bin <allow-listed vars> claude ...
 
-   The launcher is one function chosen by the launch record, so a later
-   `systemd-run --uid=<user> --property=ReadWritePaths=<dir> --pty` box per
-   agent can replace `setpriv`. The one difference: under `systemd-run --pty`
-   the harness runs in its own transient unit, not as a child of the pane's
-   process. bp then names the unit itself (`bp-agent-<name>.service`) and
-   finds the agent's processes, and a caller's identity, through that unit's
-   cgroup instead of the process ancestry. The cgroup is set by root and
-   cannot be changed by the agent, so it is as strong a proof.
+   **The systemd box.** When the system side installs a box launcher
+   (`/usr/local/sbin/ajan-kutu`) and a profile line for the agent in
+   `/etc/bp-kutu/ajanlar.conf` (`<agent> <user> <docker 0|1> <writable paths>
+   <hidden paths>`), `bp open <name> <dir> --user <user>` runs
+
+       <launcher> <name> <dir> -- env <assignments> claude ...
+
+   instead of setpriv. The launcher starts the harness with
+   `systemd-run --pty --uid=<user>` in the unit `bp-agent-<name>.service`
+   with the profile's sandbox; `env` finds `claude` on the box's own PATH. A
+   profile that names another user is refused, and so is a profile without
+   the launcher. An agent with no profile keeps setpriv.
+   Under `systemd-run --pty` the harness runs in its own transient unit, not
+   as a child of the pane's process. bp recognises the unit by its name and
+   reads the harness from the unit's cgroup (its main process), so binding,
+   busy detection and delivery see the harness, not `systemd-run`. A
+   caller's identity on the agent socket comes from the same cgroup (rule
+   2). The cgroup is set by root and cannot be changed by the agent, so it
+   is as strong a proof as the process ancestry.
    `setpriv` execs, so the pane's process is the harness itself, and
    `PaneProcess`, binding and busy detection stay unchanged. The tmux socket
    directory is 0700 root, so the agent cannot `send-keys`, `capture-pane` or
@@ -72,8 +87,11 @@ The socket is off unless the config turns it on:
    - For each connection the daemon reads the peer's pid and uid with
      `SO_PEERCRED`. It walks that pid's ancestry up to a pane in its own tmux
      server, the same walk the CLI uses today. That pane's agent is the
-     sender, and only if the pane process runs as the peer's uid. A sender
-     resolved any other way is refused, never guessed.
+     sender, and only if the pane process runs as the peer's uid. A boxed
+     caller is named by its cgroup instead: a process in
+     `bp-agent-<name>.service` is agent `<name>`, which must be in the
+     agentbook and launched as (or box-profiled for) the peer's user. A
+     sender resolved any other way is refused, never guessed.
    - The daemon prints the `[sender]` envelope itself. Text that comes in is
      data: a leading `[server-main]` in the body is framed like any other
      untrusted line.

@@ -1933,8 +1933,8 @@ func (a *app) open(args []string) error {
 		opts.Launcher = managedLauncher(a.config.Home, self, name, managedHarness, opts.User)
 	}
 	opts.RemoteControl = a.config.RemoteControlOnOpen
-	if opts.User != previousUser && opts.Resume && launchHarnessName(opts) == "claude" {
-		if err := moveSessionForUser(dir, name, opts.ResumeID, previousUser, opts.User, a.out); err != nil {
+	if opts.Resume && launchHarnessName(opts) == "claude" {
+		if err := ensureSessionForUser(dir, name, opts.ResumeID, previousUser, opts.User, a.out); err != nil {
 			return err
 		}
 	}
@@ -4806,15 +4806,45 @@ func (a *app) remote(args []string) error {
 	return nil
 }
 
+// sessionRootForUser and sessionOwner are seams for tests.
+var (
+	sessionRootForUser = bptmux.ClaudeProjectsRootForUser
+	sessionOwner       = bptmux.LookupAgentUser
+)
+
+// ensureSessionForUser makes sure a resumed Claude agent finds its
+// conversation under the user it is launched as. A change of user moves it
+// (moveSessionForUser). Without a change, a conversation missing there is
+// copied from bp's own user: the record may already name the new user while
+// the copy never happened (an earlier attempt recorded the launch and then
+// failed, or the agent was registered while running outside bp). Whether the
+// folder exists does not matter, only the session file.
+func ensureSessionForUser(dir, name, resumeID, from, to string, out io.Writer) error {
+	if from != to {
+		return moveSessionForUser(dir, name, resumeID, from, to, out)
+	}
+	if to == "" {
+		return nil
+	}
+	if _, err := bptmux.ResolveSessionPath(sessionRootForUser(to), dir, name, resumeID); err == nil {
+		return nil
+	}
+	if _, err := bptmux.ResolveSessionPath(sessionRootForUser(""), dir, name, resumeID); err != nil {
+		// Found nowhere: the launch reports it as it always has.
+		return nil
+	}
+	return moveSessionForUser(dir, name, resumeID, "", to, out)
+}
+
 // moveSessionForUser copies an agent's conversation into the Claude projects
 // root of the user it is reopened as, so --resume finds it there. The
 // original stays where it was; only this copy is written for another user.
 // A conversation that is only under the new user already (an agent started
 // as that user outside bp, so its launch was never recorded) needs no copy.
 func moveSessionForUser(dir, name, resumeID, from, to string, out io.Writer) error {
-	src, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootForUser(from), dir, name, resumeID)
+	src, err := bptmux.ResolveSessionPath(sessionRootForUser(from), dir, name, resumeID)
 	if err != nil {
-		if have, haveErr := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootForUser(to), dir, name, resumeID); haveErr == nil {
+		if have, haveErr := bptmux.ResolveSessionPath(sessionRootForUser(to), dir, name, resumeID); haveErr == nil {
 			fmt.Fprintf(out, "%s: conversation already with %s: %s\n", name, userLabel(to), have)
 			return nil
 		}
@@ -4822,13 +4852,13 @@ func moveSessionForUser(dir, name, resumeID, from, to string, out io.Writer) err
 	}
 	var owner *bptmux.AgentUser
 	if to != "" {
-		u, err := bptmux.LookupAgentUser(to)
+		u, err := sessionOwner(to)
 		if err != nil {
 			return err
 		}
 		owner = &u
 	}
-	dst, err := bptmux.CopySessionForLaunch(src, bptmux.ClaudeProjectsRootForUser(to), dir, owner)
+	dst, err := bptmux.CopySessionForLaunch(src, sessionRootForUser(to), dir, owner)
 	if err != nil {
 		return fmt.Errorf("move %s to %s: copy its conversation: %w", name, userLabel(to), err)
 	}

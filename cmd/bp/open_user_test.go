@@ -77,3 +77,49 @@ func TestMoveSessionAcceptsConversationAlreadyWithTheNewUser(t *testing.T) {
 		t.Fatalf("output %q", out.String())
 	}
 }
+
+// The record already names the user (an earlier attempt recorded the launch
+// and then failed) but the conversation never reached that user: the copy
+// still runs, even when its project folder exists already.
+func TestEnsureSessionCopiesWhenTheRecordAlreadyNamesTheUser(t *testing.T) {
+	own, other := t.TempDir(), t.TempDir()
+	oldRoot, oldOwner := sessionRootForUser, sessionOwner
+	t.Cleanup(func() { sessionRootForUser, sessionOwner = oldRoot, oldOwner })
+	sessionRootForUser = func(user string) string {
+		if user == "area-w" {
+			return other
+		}
+		return own
+	}
+	sessionOwner = func(user string) (bptmux.AgentUser, error) {
+		return bptmux.AgentUser{Name: user, UID: os.Getuid(), GID: os.Getgid(), Home: other}, nil
+	}
+	dir := "/work/area-w"
+	id := "700de41c-d741-4264-888b-ea810e01cb18"
+	src := bptmux.ClaudeProjectDirIn(own, dir)
+	dst := bptmux.ClaudeProjectDirIn(other, dir)
+	for _, d := range []string{src, filepath.Join(dst, "memory")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := ensureSessionForUser(dir, "area-w", id, "area-w", "area-w", &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, id+".jsonl")); err != nil {
+		t.Fatalf("not copied: %v (%s)", err, out.String())
+	}
+	// Present at the user already: nothing more to do, and bp's own user
+	// launching its own agent never copies.
+	out.Reset()
+	if err := ensureSessionForUser(dir, "area-w", id, "area-w", "area-w", &out); err != nil || out.Len() != 0 {
+		t.Fatalf("second pass %v %q", err, out.String())
+	}
+	if err := ensureSessionForUser(dir, "area-w", id, "", "", &out); err != nil || out.Len() != 0 {
+		t.Fatalf("own user %v %q", err, out.String())
+	}
+}

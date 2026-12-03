@@ -63,6 +63,10 @@ type blockedObservation struct {
 	// Count is how many records are queued for this agent, so the reader knows the
 	// size of the backlog one clear would drain.
 	Count int
+	// TurnBusy is the runtime's word that a turn is open although the screen
+	// did not read as busy: the line is waiting for that turn to end, not
+	// stuck behind the composer, and the alarm says so.
+	TurnBusy bool
 }
 
 // blockedQueueFindings returns one line per agent whose head record has been
@@ -78,6 +82,12 @@ func blockedQueueFindings(observations []blockedObservation) map[string]string {
 		reason := o.Reason
 		if reason == "" {
 			reason = "the composer is not free"
+		}
+		if o.TurnBusy {
+			findings[o.Session] = fmt.Sprintf(
+				"bp: %s is busy (a turn is open) and message %s has waited %s undelivered — reason: %q. The queue is waiting for the turn to end and bp delivers when it does; nothing needs clearing unless the turn never ends (a long run, or a prompt waiting for an answer in the pane). %d message(s) are queued for this agent. Inspect: bp peek %s; bp qstat %s.",
+				o.Session, o.ID, o.Age.Round(time.Minute), reason, o.Count, o.Session, o.ID)
+			continue
 		}
 		findings[o.Session] = fmt.Sprintf(
 			"bp: %s is idle but message %s has waited %s undelivered — reason: %q. The queue is stuck behind the composer: bp will not type behind foreign text (a paste chip, an unsent slash command, a torn copy), so it will sit until the pane is cleared. %d message(s) are queued for this agent. Inspect: bp peek %s; bp qstat %s.",
@@ -132,11 +142,12 @@ func (s *Service) blockedQueueScan(observations []paneObservation, busy map[stri
 			continue
 		}
 		gathered = append(gathered, blockedObservation{
-			Session: o.Session,
-			ID:      head.ID,
-			Reason:  head.Reason,
-			Age:     now.Sub(waitingSince(messages, now)),
-			Count:   len(messages),
+			Session:  o.Session,
+			ID:       head.ID,
+			Reason:   head.Reason,
+			Age:      now.Sub(waitingSince(messages, now)),
+			Count:    len(messages),
+			TurnBusy: o.TurnBusy,
 		})
 	}
 	s.alarmFindings("blocked-queue", dueFindingsWithin(blockedQueueFindings(gathered), state.BlockedQueueReported, now, blockedQueueCooldown))

@@ -1050,6 +1050,7 @@ func (s *Service) busySanity(ctx context.Context, monitor bool) error {
 		// in either direction.
 		runtime := book.RuntimeFor(ctx, s.tmux, fleet, session)
 		if runtime.Activity != nil && runtime.Activity.TurnBusy != nil && *runtime.Activity.TurnBusy && runtime.Activity.State != "unknown" {
+			observations[len(observations)-1].TurnBusy = true
 			samples++
 			if screen {
 				agreed = true

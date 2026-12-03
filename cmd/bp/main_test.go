@@ -1627,6 +1627,59 @@ func TestSenderNeverAsksTmuxOutsidePane(t *testing.T) {
 	}
 }
 
+// TestWhatsAppEdit queues the bridge's edit job: the message id, the new text
+// with the sender's prefix, and no target.
+func TestWhatsAppEdit(t *testing.T) {
+	for _, key := range []string{"TMUX", "AGENT", "SUDO_USER", "USER", "LOGNAME", "AGENTBOOK"} {
+		t.Setenv(key, "")
+	}
+	outbox := t.TempDir()
+	a := &app{
+		ctx:         context.Background(),
+		originProbe: func(context.Context) identity.Origin { return identity.Origin{} },
+		config:      bpconfig.Config{WAOutbox: outbox},
+		tmux:        bptmux.New(),
+		out:         testOutput(t),
+		err:         testOutput(t),
+	}
+	if err := a.whatsapp([]string{"edit", "--from", "cron:report", "3EB0ABC", "fixed", "typo"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(outbox)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("outbox %v %v", entries, err)
+	}
+	data, err := os.ReadFile(filepath.Join(outbox, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job map[string]any
+	if err := json.Unmarshal(data, &job); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"agent": "cron:report", "edit": "3EB0ABC", "text": "[cron:report] fixed typo"}
+	if len(job) != len(want) {
+		t.Fatalf("job %v, want %v", job, want)
+	}
+	for key, value := range want {
+		if job[key] != value {
+			t.Fatalf("job %v, want %v", job, want)
+		}
+	}
+	for _, args := range [][]string{{"edit"}, {"edit", "3EB0ABC"}, {"edit", "--bogus", "3EB0ABC", "x"}} {
+		if err := a.whatsapp(args); err == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+	}
+	t.Setenv("TMUX", "/tmp/tmux-0/default,4242,0")
+	if err := a.whatsapp([]string{"edit", "--from", "server-main", "3EB0ABC", "x"}); err == nil || !strings.Contains(err.Error(), "not accepted inside tmux") {
+		t.Fatalf("--from inside tmux: %v", err)
+	}
+	if entries, _ := os.ReadDir(outbox); len(entries) != 1 {
+		t.Fatalf("refused edits queued %v", entries)
+	}
+}
+
 // TestWhatsAppSendFrom covers the flag that lets a cron script state who it is,
 // and the two ways it must be refused.
 func TestWhatsAppSendFrom(t *testing.T) {

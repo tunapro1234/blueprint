@@ -66,6 +66,27 @@ func Send(outbox, agent, text string, opts SendOptions) error {
 		Agent: agent, To: toPtr, ReplyTo: replyPtr, Text: text,
 		Mentions: opts.Mentions, MentionAll: opts.MentionAll,
 	}
+	return writeJob(outbox, record)
+}
+
+// EditJob asks the bridge to change the text of a message it sent earlier.
+// The bridge edits only its own messages sent as the same agent, in the
+// original chat, so no target is named.
+type EditJob struct {
+	Agent string `json:"agent"`
+	Edit  string `json:"edit"`
+	Text  string `json:"text"`
+}
+
+// Edit queues an edit of message id to text, signed like a send.
+func Edit(outbox, agent, id, text string) error {
+	if err := os.MkdirAll(outbox, 0755); err != nil {
+		return err
+	}
+	return writeJob(outbox, EditJob{Agent: agent, Edit: id, Text: Format(agent, text)})
+}
+
+func writeJob(outbox string, record any) error {
 	// The bridge consumes visible *.json files. Keep the producer's temporary
 	// file outside that namespace so fs.watch can never claim it mid-rename.
 	tmp, err := os.CreateTemp(outbox, ".outbox-*")

@@ -78,6 +78,12 @@ func BoxMainProcess(session string) (PaneProcess, bool) {
 		}
 	}
 	sort.Ints(pids)
+	// Several members can have a parent outside the unit: the harness, and
+	// any background process it left that was reparented to init (measured:
+	// an orphaned tool shell with a lower pid after pid wrap). The harness
+	// is the unit's main process, so the one started first wins; pid order
+	// breaks a tie or an unreadable start time.
+	best, bestStart := PaneProcess{}, uint64(0)
 	for _, pid := range pids {
 		parent, ok := boxParent(pid)
 		if !ok || members[parent] {
@@ -87,9 +93,36 @@ func BoxMainProcess(session string) (PaneProcess, bool) {
 		if err != nil {
 			continue
 		}
-		return PaneProcess{Command: strings.TrimSpace(string(comm)), PID: pid}, true
+		start, ok := boxStartTime(pid)
+		if !ok {
+			start = ^uint64(0)
+		}
+		if best.PID == 0 || start < bestStart {
+			best, bestStart = PaneProcess{Command: strings.TrimSpace(string(comm)), PID: pid}, start
+		}
 	}
-	return PaneProcess{}, false
+	return best, best.PID != 0
+}
+
+// boxStartTime reads a process's start time (clock ticks since boot, field
+// 22 of /proc/<pid>/stat).
+func boxStartTime(pid int) (uint64, bool) {
+	data, err := os.ReadFile(filepath.Join(boxProcRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, false
+	}
+	text := string(data)
+	end := strings.LastIndexByte(text, ')')
+	if end < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(text[end+1:])
+	// fields[0] is field 3 (state), so field 22 is fields[19].
+	if len(fields) < 20 {
+		return 0, false
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	return start, err == nil
 }
 
 func boxParent(pid int) (int, bool) {

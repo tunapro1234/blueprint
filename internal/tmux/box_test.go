@@ -105,3 +105,22 @@ func TestSessionListingResolvesBoxedPanes(t *testing.T) {
 		t.Fatalf("snapshot pane process %+v %v", got, err)
 	}
 }
+
+// An orphaned background shell (reparented to init, so its parent is outside
+// the unit too) with a lower pid than the harness does not hide it: the
+// process started first is the unit's main process.
+func TestBoxMainProcessIgnoresAnOrphanedToolWithALowerPid(t *testing.T) {
+	boxFixture(t,
+		map[int]int{100: 1, 150: 1, 300: 1, 310: 300},
+		map[int]string{100: "systemd-run", 150: "bash", 300: "claude", 310: "bash"},
+		150, 300, 310)
+	stat := func(pid, start int) {
+		line := strconv.Itoa(pid) + " (x y) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 " + strconv.Itoa(start) + " 0 0\n"
+		os.WriteFile(filepath.Join(boxProcRoot, strconv.Itoa(pid), "stat"), []byte(line), 0o644)
+	}
+	stat(150, 9000)
+	stat(300, 5000)
+	if got, ok := BoxMainProcess("area-w"); !ok || got.PID != 300 || got.Command != "claude" {
+		t.Fatalf("main process %+v %v, want claude 300", got, ok)
+	}
+}

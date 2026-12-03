@@ -527,7 +527,7 @@ func Busy(pane string) bool {
 	for _, line := range busyRegion(pane) {
 		// Only ANSI colour is stripped, never dim segments: the spinner may well be
 		// dim-rendered, and StripDim would delete the very row being tested.
-		clean := strings.TrimRight(ansiSeq.ReplaceAllString(line, ""), " \t ")
+		clean := strings.TrimRight(cutSidePanel(ansiSeq.ReplaceAllString(line, "")), " \t ")
 		if busySpinner.MatchString(clean) {
 			return true
 		}
@@ -548,6 +548,18 @@ func Busy(pane string) bool {
 		}
 	}
 	return false
+}
+
+// cutSidePanel drops a side panel Claude Code may draw to the right of the
+// transcript (seen 3 Dec 2026: a git diff beside a working turn): the panel
+// starts at a "│" after a space, and its text would otherwise follow the
+// spinner on the same row, so the anchored spinner pattern never matched and
+// a working pane read idle. A spinner row itself never holds "│".
+func cutSidePanel(line string) string {
+	if i := strings.Index(line, " │"); i >= 0 {
+		return line[:i]
+	}
+	return line
 }
 
 type Client struct {

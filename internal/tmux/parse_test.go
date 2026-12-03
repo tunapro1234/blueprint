@@ -103,6 +103,17 @@ func TestBusyReadsTheLiveSpinner(t *testing.T) {
 		{"legacy esc-to-interrupt spinner", spinnerPane("  agent: output", "✻ Working… (23s · esc to interrupt)"), true},
 		// (f) background shells are not a running turn.
 		{"background shell footer", spinnerPane("  agent: output", "⏵⏵ bypass permissions on · 2 shells · esc to interrupt"), false},
+		// (h) a side panel Claude Code draws beside the transcript (3 Dec 2026):
+		// its text follows the spinner on the same row, and a finished row with
+		// a panel is still finished.
+		{"spinner with a side panel", spinnerPane(
+			"  ⎿  $ python3 - <<'EOF'                                        │New file not yet staged.",
+			"                                        │",
+			"✽ Julienning… (8m 24s · ↓ 3.3k tokens)                                        │──────────────",
+			"  ⎿  Tip: Use /btw to ask a side question                                        │…/result.json",
+		), true},
+		{"finished turn with a side panel", spinnerPane("  agent: output", "✻ Baked for 3s                                        │──────────────"), false},
+		{"quoted spinner with a side panel", spinnerPane("  agent: output", "  signature ✻ Symbioting… (29s · ↓ 163 tokens). So                                        │diff"), false},
 		// (g) nothing at all.
 		{"idle pane", spinnerPane("  agent: output", "  agent: done"), false},
 	}

@@ -280,3 +280,29 @@ func TestReadByJidDoesNotMatchOtherChatsOrSenders(t *testing.T) {
 		t.Fatalf("Read by unknown JID = %q %v", got, err)
 	}
 }
+
+// The bridge stores an edit as its own row naming the original (editOf). Read
+// shows the original with the new text and the edit time, not a second
+// message; an edit whose original is not stored is marked as one.
+func TestReadFoldsEditsIntoTheOriginal(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "messages.jsonl")
+	rows := strings.Join([]string{
+		`{"ts":"2026-12-03T09:58:40Z","chatJid":"1@lid","chatName":"(out)","senderName":"agent","text":"old text","id":"A1"}`,
+		`{"ts":"2026-12-03T10:00:00Z","chatJid":"1@lid","chatName":"(out)","senderName":"agent","text":"next","id":"B2"}`,
+		`{"ts":"2026-12-03T10:11:35Z","chatJid":"1@lid","chatName":"(out)","senderName":"agent","text":"[agent] new text","id":"C3","editOf":"A1"}`,
+		`{"ts":"2026-12-03T10:12:00Z","chatJid":"1@lid","chatName":"(out)","senderName":"agent","text":"[agent] newest text","id":"D4","editOf":"A1"}`,
+		`{"ts":"2026-12-03T10:20:00Z","chatJid":"1@lid","chatName":"(out)","senderName":"agent","text":"[agent] lost original","id":"E5","editOf":"ZZ"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(store, []byte(rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(store, "1@lid", 10)
+	want := []string{
+		"09:58 agent: [agent] newest text (edited 10:12)",
+		"10:00 agent: next",
+		"10:20 agent: [agent] lost original (edit)",
+	}
+	if err != nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("Read = %q %v, want %q", got, err, want)
+	}
+}

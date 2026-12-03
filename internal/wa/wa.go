@@ -206,6 +206,44 @@ type Incoming struct {
 	SenderName string `json:"senderName"`
 	Text       string `json:"text"`
 	TS         string `json:"ts"`
+	ID         string `json:"id"`
+	// EditOf names the message a row edits: the bridge stores an edit as its
+	// own row with the full new text, not as a change of the original row.
+	EditOf string `json:"editOf"`
+}
+
+// applyEdits folds each edit row into the message it edits: the original
+// shows the newest text, marked with the time of the edit, and the edit row
+// itself is dropped. An edit whose original is not stored stays, marked as an
+// edit, so it is not read as a second message.
+func applyEdits(all []Incoming) []Incoming {
+	byID := make(map[string]int, len(all))
+	for i, row := range all {
+		if row.ID != "" && row.EditOf == "" {
+			byID[row.ID] = i
+		}
+	}
+	result := make([]Incoming, len(all))
+	copy(result, all)
+	dropped := make([]bool, len(all))
+	for i, row := range all {
+		if row.EditOf == "" {
+			continue
+		}
+		if original, ok := byID[row.EditOf]; ok {
+			result[original].Text = row.Text + " (edited " + clock(row.TS) + ")"
+			dropped[i] = true
+			continue
+		}
+		result[i].Text = row.Text + " (edit)"
+	}
+	kept := result[:0]
+	for i, row := range result {
+		if !dropped[i] {
+			kept = append(kept, row)
+		}
+	}
+	return kept
 }
 
 func rows(store string) ([]Incoming, error) {
@@ -241,6 +279,7 @@ func Read(store, who string, count int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	all = applyEdits(all)
 	// A chat is its JID: a group renamed later still shows its older rows
 	// when asked for by either name, and the JID itself names it whatever
 	// it is called (names change and can repeat; the JID does not).

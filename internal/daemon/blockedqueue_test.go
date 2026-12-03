@@ -36,6 +36,38 @@ func TestBlockedQueueFindingsThresholdAndContent(t *testing.T) {
 	}
 }
 
+// An agent whose runtime has a turn open is called busy, not idle, even when
+// its screen did not read as busy: the line waits for the turn, not for a
+// human to clear the composer.
+func TestBlockedQueueFindingSaysBusyWhenATurnIsOpen(t *testing.T) {
+	findings := blockedQueueFindings([]blockedObservation{
+		{Session: "working", ID: "q3", Reason: "runtime working (turn in progress since 07:05)", Age: blockedQueueThreshold + time.Minute, Count: 12, TurnBusy: true},
+	})
+	msg := findings["working"]
+	for _, want := range []string{"working is busy (a turn is open)", "q3", "waiting for the turn to end", "12 message(s)", "bp qstat q3"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("finding %q missing %q", msg, want)
+		}
+	}
+	for _, unwanted := range []string{"idle", "stuck behind the composer"} {
+		if strings.Contains(msg, unwanted) {
+			t.Fatalf("finding %q says %q", msg, unwanted)
+		}
+	}
+}
+
+func TestBlockedQueueScanCarriesTheOpenTurn(t *testing.T) {
+	now := time.Now()
+	service, queue, root := blockedService(t)
+	enqueueStuck(t, root, queue, "working", "runtime working (turn in progress since 07:05)", blockedQueueThreshold+5*time.Minute, time.Time{}, now)
+	state := busySanityState{}
+	service.blockedQueueScan([]paneObservation{{Session: "working", Open: true, IsAgent: true, TurnBusy: true}}, map[string]bool{"working": false}, &state, now)
+	notices := serverMainNotices(t, queue)
+	if len(notices) != 1 || !strings.Contains(notices[0].Msg, "working is busy") {
+		t.Fatalf("notices %+v", notices)
+	}
+}
+
 // blockedService builds a daemon with a real queue and a discarded log, enough to
 // exercise the scan's gating without tmux or an agentbook.
 func blockedService(t *testing.T) (*Service, *msgq.Queue, string) {

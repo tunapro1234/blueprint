@@ -75,6 +75,10 @@ type paneObservation struct {
 	// Folder is reported with class B so the reader can see the string bp
 	// actually looked up.
 	Folder string
+	// TurnBusy is the runtime's word that a turn is open (the transcript, not
+	// the screen), so an alarm about a waiting queue can say the agent is
+	// working even when the screen does not read as busy.
+	TurnBusy bool
 }
 
 // paneSanityFindings returns one human-readable line per contradiction, in

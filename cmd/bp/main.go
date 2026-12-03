@@ -121,6 +121,8 @@ bp peek <name> [n]
 bp wa send [--to <target>] [--reply <msgId>] [--from <label>] [--mention <jid|number>]... [--mention-all] <message...>
                              # --from states the sender outside tmux (cron, scripts);
                              # inside a pane the session name is the sender
+bp wa edit [--from <label>] <msgId> <new text...>
+                             # changes a message the bridge sent for you
 bp wa read <target> [n] | bp wa chats
 bp usage
 bp tokens [--day YYYY-MM-DD | --since 7d] [--hours | --prompts] [--agent <name>] [--json]
@@ -394,7 +396,7 @@ func helpRequested(args []string) bool {
 			}
 		}
 	case "wa":
-		if len(rest) > 0 && (rest[0] == "send" || rest[0] == "read" || rest[0] == "chats") {
+		if len(rest) > 0 && (rest[0] == "send" || rest[0] == "edit" || rest[0] == "read" || rest[0] == "chats") {
 			rest = rest[1:]
 		}
 		for _, arg := range rest {
@@ -4164,6 +4166,64 @@ func (a *app) peek(args []string) error {
 	return nil
 }
 
+// whatsappEdit queues an edit of a message the bridge sent earlier. The
+// sender is resolved exactly as for wa send, and the bridge only edits a
+// message that sender sent, so the label is the authority here too.
+func (a *app) whatsappEdit(args []string) error {
+	const editUsage = "usage: bp wa edit [--from <label>] <msgId> <new text...>"
+	from, index := "", 0
+	for index < len(args) {
+		switch args[index] {
+		case "-h", "--help":
+			fmt.Fprintln(a.out, usage)
+			return nil
+		case "--":
+			index++
+			goto message
+		case "--from":
+			if index+1 >= len(args) {
+				return fmt.Errorf("--from requires a label")
+			}
+			from = args[index+1]
+			index += 2
+		default:
+			if looksLikeOption(args[index]) {
+				return fmt.Errorf("unknown wa edit option: %s (put -- before a message id or text that starts with -)", args[index])
+			}
+			goto message
+		}
+	}
+message:
+	if len(args)-index < 2 {
+		return fmt.Errorf(editUsage)
+	}
+	id, text := args[index], strings.Join(args[index+1:], " ")
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(text) == "" {
+		return fmt.Errorf(editUsage)
+	}
+	if from != "" {
+		if os.Getenv("TMUX") != "" {
+			return fmt.Errorf("--from is not accepted inside tmux: the pane's own session is the sender")
+		}
+		if err := identity.ValidFrom(from); err != nil {
+			return err
+		}
+	}
+	identityOpts := a.identityOptions()
+	identityOpts.From = from
+	who := wa.Agent(a.ctx, a.session(), identityOpts)
+	if !who.Certain {
+		fmt.Fprintf(a.err, "WARNING: sender not established (%s); editing as [%s]. Use --from <label> to state who is editing.\n", who.Source, who.Label)
+	}
+	if err := wa.Edit(a.config.WAOutbox, who.Label, id, text); err != nil {
+		return err
+	}
+	// The bridge refuses an edit of another sender's message and WhatsApp may
+	// ignore one older than about 15 minutes; neither is known here.
+	fmt.Fprintf(a.out, "queued edit of %s as [%s]\n", id, who.Label)
+	return nil
+}
+
 func (a *app) whatsapp(args []string) error {
 	if !a.moduleEnabled(modules.WA) {
 		return fmt.Errorf("WhatsApp is the wa module: run bp enable wa first")
@@ -4172,7 +4232,7 @@ func (a *app) whatsapp(args []string) error {
 		return fmt.Errorf("wa is not configured on this machine")
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("usage: bp wa send|read|chats ...")
+		return fmt.Errorf("usage: bp wa send|edit|read|chats ...")
 	}
 	switch args[0] {
 	case "send":
@@ -4307,6 +4367,8 @@ func (a *app) whatsapp(args []string) error {
 		// The label is echoed because it is what the recipient will read.
 		fmt.Fprintf(a.out, "queued -> %s as [%s]%s\n", destination, agent, suffix)
 		return nil
+	case "edit":
+		return a.whatsappEdit(args[1:])
 	case "read":
 		if len(args) > 1 && (args[1] == "-h" || args[1] == "--help") {
 			fmt.Fprintln(a.out, usage)
@@ -4356,7 +4418,7 @@ func (a *app) whatsapp(args []string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("usage: bp wa send|read|chats ...")
+		return fmt.Errorf("usage: bp wa send|edit|read|chats ...")
 	}
 }
 

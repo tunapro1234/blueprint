@@ -809,6 +809,7 @@ changes the default login. The full command list is in `bp help`.
 
 ```sh
 bp wa send [--to <target>] [--reply <msgId>] [--from <label>] [--mention <jid|number>]... [--mention-all] <message...>
+bp wa edit [--from <label>] <msgId> <new text...>
 bp wa read <target> [n]
 bp wa chats
 ```
@@ -816,7 +817,9 @@ bp wa chats
 A maintainer module for the maintainer's own setup, not supported for general
 use yet. These commands need `bp enable wa` and a configured outbox
 (`waOutbox`). `--from` states the sender outside tmux (cron, scripts); inside a
-pane the session name is the sender. `bp wa read` takes a chat name, a sender
+pane the session name is the sender. `bp wa edit` changes a message the
+bridge sent earlier for the same sender; the new text gets the same `[<sender>]`
+prefix, and WhatsApp may not show an edit made long after the send. `bp wa read` takes a chat name, a sender
 name or the chat's JID (for example `<digits>@g.us`); a JID keeps working after
 the group is renamed or when two chats share a name. The bridge itself is not
 part of this repository.

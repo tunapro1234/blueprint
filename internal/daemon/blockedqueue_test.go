@@ -56,10 +56,47 @@ func TestBlockedQueueFindingSaysBusyWhenATurnIsOpen(t *testing.T) {
 	}
 }
 
+// A line waiting for a turn, or moving one message per pass, is not stuck:
+// the 2026-12-03/04 alarms about omega agents were both of this kind. A turn
+// wait is still reported once it is very long, worded as busy.
+func TestBlockedQueueSkipsTurnWaitsAndDrainingLines(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name   string
+		reason string
+		age    time.Duration
+		want   string
+	}{
+		{"turn wait", "runtime working (turn in progress since 22:15)", blockedQueueThreshold + 10*time.Minute, ""},
+		{"draining line", "queued: q330045284 was delivered in this pass; waiting for the next pass", 2 * blockedTurnWaitThreshold, ""},
+		{"very long turn wait", "runtime working (turn in progress since 22:15)", blockedTurnWaitThreshold + time.Minute, "agent is busy (a turn is open)"},
+		{"composer block", "composer contains an unreadable paste (chip)", blockedQueueThreshold + time.Minute, "stuck behind the composer"},
+		{"behind another record", "queued: q1 is ahead", blockedQueueThreshold + time.Minute, "agent is idle"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service, queue, root := blockedService(t)
+			enqueueStuck(t, root, queue, "agent", tc.reason, tc.age, time.Time{}, now)
+			state := busySanityState{}
+			service.blockedQueueScan([]paneObservation{{Session: "agent", Open: true, IsAgent: true}}, map[string]bool{"agent": false}, &state, now)
+			notices := serverMainNotices(t, queue)
+			if tc.want == "" {
+				if len(notices) != 0 {
+					t.Fatalf("alarm %q", notices[0].Msg)
+				}
+				return
+			}
+			if len(notices) != 1 || !strings.Contains(notices[0].Msg, tc.want) {
+				t.Fatalf("notices %+v, want %q", notices, tc.want)
+			}
+		})
+	}
+}
+
 func TestBlockedQueueScanCarriesTheOpenTurn(t *testing.T) {
 	now := time.Now()
 	service, queue, root := blockedService(t)
-	enqueueStuck(t, root, queue, "working", "runtime working (turn in progress since 07:05)", blockedQueueThreshold+5*time.Minute, time.Time{}, now)
+	enqueueStuck(t, root, queue, "working", "composer contains an unreadable paste (chip)", blockedQueueThreshold+5*time.Minute, time.Time{}, now)
 	state := busySanityState{}
 	service.blockedQueueScan([]paneObservation{{Session: "working", Open: true, IsAgent: true, TurnBusy: true}}, map[string]bool{"working": false}, &state, now)
 	notices := serverMainNotices(t, queue)

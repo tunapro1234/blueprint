@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"blueprint/internal/msgq"
@@ -46,7 +47,18 @@ const (
 	// other watchdogs: the block needs a human, and a human does not need telling
 	// twice an hour.
 	blockedQueueCooldown = 24 * time.Hour
+	// blockedTurnWaitThreshold is the much longer wait after which a line that
+	// only waits for a turn to end is still reported: long runs are normal, but
+	// a turn that never ends (a prompt nobody answers) holds the line forever.
+	blockedTurnWaitThreshold = 4 * time.Hour
 )
+
+// waitsForTurn reports whether a head record's reason only says the agent is
+// mid-turn (book's runtime gate writes "runtime working ..."), which is not a
+// composer block.
+func waitsForTurn(reason string) bool {
+	return strings.HasPrefix(reason, "runtime working")
+}
 
 // blockedObservation is one idle agent's stuck head record, gathered away from
 // the queue IO so the finding rules can be tested without a daemon.
@@ -67,6 +79,9 @@ type blockedObservation struct {
 	// did not read as busy: the line is waiting for that turn to end, not
 	// stuck behind the composer, and the alarm says so.
 	TurnBusy bool
+	// WaitsForTurn says the head's own reason is an open turn, not a
+	// composer block: it is reported only past blockedTurnWaitThreshold.
+	WaitsForTurn bool
 }
 
 // blockedQueueFindings returns one line per agent whose head record has been
@@ -76,16 +91,20 @@ func blockedQueueFindings(observations []blockedObservation) map[string]string {
 	sorted := append([]blockedObservation(nil), observations...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Session < sorted[j].Session })
 	for _, o := range sorted {
-		if o.Age < blockedQueueThreshold {
+		threshold := blockedQueueThreshold
+		if o.WaitsForTurn {
+			threshold = blockedTurnWaitThreshold
+		}
+		if o.Age < threshold {
 			continue
 		}
 		reason := o.Reason
 		if reason == "" {
 			reason = "the composer is not free"
 		}
-		if o.TurnBusy {
+		if o.TurnBusy || o.WaitsForTurn {
 			findings[o.Session] = fmt.Sprintf(
-				"bp: %s is busy (a turn is open) and message %s has waited %s undelivered — reason: %q. The queue is waiting for the turn to end and bp delivers when it does; nothing needs clearing unless the turn never ends (a long run, or a prompt waiting for an answer in the pane). %d message(s) are queued for this agent. Inspect: bp peek %s; bp qstat %s.",
+				"bp: %s is busy (a turn is open) and message %s has waited %s undelivered — reason: %q. The queue is waiting for the turn to end and bp delivers when it does; check the pane only if the turn should have ended (a prompt waiting for an answer). %d message(s) are queued for this agent. Inspect: bp peek %s; bp qstat %s.",
 				o.Session, o.ID, o.Age.Round(time.Minute), reason, o.Count, o.Session, o.ID)
 			continue
 		}
@@ -130,7 +149,7 @@ func (s *Service) blockedQueueScan(observations []paneObservation, busy map[stri
 		// (nothing to report yet); one scheduled to retry later (NextTry ahead) is
 		// waiting on a clock, not a composer.
 		head := messages[0]
-		if head.Reason == "" {
+		if head.Reason == "" || msgq.LineDraining(head.Reason) {
 			continue
 		}
 		if head.NextTry > 0 && time.Unix(0, int64(head.NextTry*1e9)).After(now) {
@@ -142,12 +161,13 @@ func (s *Service) blockedQueueScan(observations []paneObservation, busy map[stri
 			continue
 		}
 		gathered = append(gathered, blockedObservation{
-			Session:  o.Session,
-			ID:       head.ID,
-			Reason:   head.Reason,
-			Age:      now.Sub(waitingSince(messages, now)),
-			Count:    len(messages),
-			TurnBusy: o.TurnBusy,
+			Session:      o.Session,
+			ID:           head.ID,
+			Reason:       head.Reason,
+			Age:          now.Sub(waitingSince(messages, now)),
+			Count:        len(messages),
+			TurnBusy:     o.TurnBusy,
+			WaitsForTurn: waitsForTurn(head.Reason),
 		})
 	}
 	s.alarmFindings("blocked-queue", dueFindingsWithin(blockedQueueFindings(gathered), state.BlockedQueueReported, now, blockedQueueCooldown))

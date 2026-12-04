@@ -428,7 +428,15 @@ func headOfLineReason(head string) string {
 // second (op-main, 2026-08-17 13:03:37) — the second paste goes in before anything
 // can witness the first one leaving the composer.
 func deliveredThisPassReason(id string) string {
-	return fmt.Sprintf("queued: %s was delivered in this pass; waiting for the next pass", id)
+	return fmt.Sprintf("queued: %s"+drainingSuffix, id)
+}
+
+const drainingSuffix = " was delivered in this pass; waiting for the next pass"
+
+// LineDraining reports whether reason is deliveredThisPassReason: the line
+// took a message in the last pass, so it is moving, not stuck.
+func LineDraining(reason string) bool {
+	return strings.HasPrefix(reason, "queued: ") && strings.HasSuffix(reason, drainingSuffix)
 }
 
 // Enqueue records a message with no reason attached (the caller does not know why

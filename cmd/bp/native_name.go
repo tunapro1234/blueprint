@@ -135,7 +135,7 @@ func (a *app) resolveNativeTarget(name string) (string, error) {
 	if err := book.RequireUnarchived(a.config.Agentbooks, name); err != nil {
 		return "", err
 	}
-	if a.tmux == nil || a.hasSession(name) {
+	if a.tmux != nil && a.hasSession(name) {
 		return name, nil
 	}
 	fleet, err := book.LoadFleet(book.Paths(a.config.Agentbooks))
@@ -143,6 +143,14 @@ func (a *app) resolveNativeTarget(name string) (string, error) {
 		return "", err
 	}
 	if _, ok := fleet.Agents[name]; ok {
+		return name, nil
+	}
+	// A renamed agent's old name, kept for a transition (bp alias).
+	if target, ok := a.aliasTarget(fleet, name); ok {
+		a.noteAlias(name, target, "target")
+		return target, nil
+	}
+	if a.tmux == nil {
 		return name, nil
 	}
 	var matches []string

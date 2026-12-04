@@ -91,6 +91,9 @@ bp rename <old-name> <new-name> [--dry-run] [--no-retitle] [--archived]
                              # The Codex title stays old and bp warns after the rename.
                              # The Claude transcript keeps its old title until it types
                              # /rename <new>; CACHE and --resume depend on that title.
+bp alias [<old> <new> [--for 14d] [--reason TEXT] | rm <old>]
+                             # after a rename, bp msg <old> and BP_OWNER=<old> reach <new>
+                             # until the alias ends (default 30d); listed by bp status
 bp msg [--force|--force-busy] [--from <label>] <name> <message...>
                              # bp stamps a [sender] envelope; never write your own
                              # outside a pane: --from <label> shows as declared?:<label>
@@ -536,6 +539,8 @@ func (a *app) run(args []string) error {
 		return a.setLifetime(args[1:], book.LifetimeEphemeral)
 	case "rename":
 		return a.rename(args[1:])
+	case "alias":
+		return a.aliasCommand(args[1:])
 	case "reparent":
 		return a.reparent(args[1:])
 	case "msg":
@@ -1058,6 +1063,7 @@ func (a *app) status(args []string) error {
 	}
 	statusApp.renderStaleClosedChannels(fleet, states)
 	statusApp.renderInboxAgents()
+	statusApp.renderAliases()
 	statusApp.renderCodexStatus(statusApp.codexThreads())
 	return nil
 }

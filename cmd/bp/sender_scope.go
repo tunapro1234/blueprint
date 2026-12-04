@@ -46,6 +46,10 @@ func (a *app) ownerScopeFleet(who identity.Identity) (string, book.Fleet, error)
 	if err != nil {
 		return "", book.Fleet{}, fmt.Errorf("%s=%s cannot be checked against the agentbook (%v); message not sent or queued", ownerEnv, owner, err)
 	}
+	if target, ok := a.aliasTarget(fleet, owner); ok {
+		a.noteAlias(owner, target, ownerEnv)
+		owner = target
+	}
 	if _, ok := fleet.Agents[owner]; !ok {
 		return "", book.Fleet{}, fmt.Errorf("%s=%s is not an agent in the agentbook; message not sent or queued", ownerEnv, owner)
 	}

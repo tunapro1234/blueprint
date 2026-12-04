@@ -333,6 +333,7 @@ bp open <name> <directory> [--claude|--codex|--hermes|--opencode]
 bp attach work                    # attach if live, otherwise revive its recorded launch
 bp close <name>
 bp rename <old-name> <new-name> [--dry-run] [--no-retitle] [--archived]
+bp alias [<old> <new> [--for 14d] [--reason TEXT] | rm <old>]
 bp reparent <agent> <new-parent>
 bp worktree add|list|rm ...
 ```
@@ -396,6 +397,15 @@ mismatches and prints this repair command. `bp rename` also reports schemas
 that still contain the old name and leaves those committed files for a human
 to update. Native Claude and Codex `/rename` changes update the display name
 without changing authority ([details](configuration.md#native-rename-and-live-identity-display)).
+
+**`bp alias <old> <new>`** keeps a renamed agent's old name working while
+scripts and units are converted: `bp msg <old>` and `BP_OWNER=<old>` reach
+`<new>`, with a note on stderr naming the new name. An alias answers only
+while `<old>` is not an agent in the agentbook, so it can be made before the
+rename and never takes a live agent's messages. It lasts 30 days unless
+`--for` says otherwise (at most 90), `bp alias` and `bp status` list it, and
+`bp alias rm <old>` ends it. A `--from` label is free text and needs no alias;
+it keeps showing the name it states.
 
 `bp close <name>` closes the agent's session. `bp reparent <agent> <new-parent>`
 moves an agent in the hierarchy. `bp worktree add <repo-directory> <topic>`

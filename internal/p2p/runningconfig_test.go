@@ -244,7 +244,7 @@ func TestCheckRunningConfigProvesLiveness(t *testing.T) {
 	if d.State != DriftStale || d.PID != os.Getpid() {
 		t.Fatalf("live stale node: %+v", d)
 	}
-	if !strings.Contains(d.Warning(), "bp p2p stop") || !strings.Contains(d.Warning(), "peers.<name>.expose") {
+	if !strings.Contains(d.Warning(), "bp p2p reload") || !strings.Contains(d.Warning(), "peers.<name>.expose") {
 		t.Fatalf("warning = %q", d.Warning())
 	}
 	if d := CheckRunningConfig(context.Background(), root, &loaded); d.State != DriftCurrent {

@@ -144,7 +144,7 @@ bp workflow start <name> --workdir <dir> --agent <a> [--agent <b> ...] [--limit 
 bp workflow status [<run-id>] [--json] | stop <run-id> | resume <run-id> [--retry-failed]
 bp workflow times <run-id|name> [--json]
 bp wait <agent> --until idle|working [--confirm N] [--timeout D] [--json]
-bp p2p id|start|stop|status [--json]|channels [--json]|ping <peer>|lookup <agent> [--timeout <dur>] [--json]
+bp p2p id|start|stop|reload|status [--json]|channels [--json]|ping <peer>|lookup <agent> [--timeout <dur>] [--json]
 bp p2p resume <peer> [agent] | pauses [--json]   # lift loop-cap pauses
 bp hop <agent> --to <peer> [--no-files] [--copy] [--delete-source] [--raw] [--dry-run]  # move an agent to a peer
 bp hop list [--json] | accept <id> [--dir <path>] [--yes] | reject <id>   # review incoming hops

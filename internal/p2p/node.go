@@ -48,10 +48,18 @@ type Node struct {
 	inbound       chan struct{}
 	inboundRetry  time.Duration
 	ResolveLookup func(string) LookupResponse
-	limits        *limiter
-	watch         *guard.Watch
-	channelMu     sync.Mutex
-	channels      map[string]*channelLock
+	// Aliases returns the old names bp alias keeps for renamed agents, old ->
+	// new, holding only entries whose old name is no longer an agent and whose
+	// new name is one. Read at each use, so an alias works without a restart.
+	Aliases func() map[string]string
+	// LoadConfig reads the p2p section from disk for a reload; nil refuses
+	// reloads.
+	LoadConfig func() (Config, error)
+	cfgMu      sync.RWMutex
+	limits     *limiter
+	watch      *guard.Watch
+	channelMu  sync.Mutex
+	channels   map[string]*channelLock
 }
 
 // channelLock serializes inbound handling of one (peer, channel) pair; refs
@@ -180,7 +188,7 @@ func (n *Node) Close() error {
 	return err
 }
 func (n *Node) HandlePeerFound(p peer.AddrInfo) {
-	for _, allowed := range n.Config.Peers {
+	for _, allowed := range n.cfg().Peers {
 		if allowed.ID == p.ID.String() {
 			n.Host.Peerstore().AddAddrs(p.ID, p.Addrs, peerstore.TempAddrTTL)
 			return
@@ -195,7 +203,7 @@ func (n *Node) addAddresses(id peer.ID, strings []string, ttl time.Duration) {
 	}
 }
 func (n *Node) peerPolicy(id peer.ID) (string, Peer, bool) {
-	for alias, p := range n.Config.Peers {
+	for alias, p := range n.cfg().Peers {
 		if p.ID == id.String() {
 			return alias, p, true
 		}
@@ -241,20 +249,17 @@ func (n *Node) handle(s network.Stream, p protocol.ID) {
 		var m msgq.Message
 		var err error
 		if p == MessageProtocol {
-			allowed := false
-			for _, target := range policy.Expose {
-				if target == req.To {
-					allowed = true
-				}
-			}
+			target, allowed := n.exposedTarget(policy, req.To)
 			if !allowed {
 				// Asking for an agent the owner did not expose is the clearest
 				// sign of a peer reaching for what it was not given.
-				res.Error = "target is not exposed to this peer"
+				res.Error = notExposedError
 				n.reject(remote, alias, req, p, res.Error, audit.Alert)
 				n.watch.Observe(guard.Event{Kind: guard.EvDenied, Peer: alias, Target: req.To, Channel: req.ID, Detail: "not-exposed"})
 				break
 			}
+			// A peer still using an agent's old name reaches the renamed agent.
+			req.To = target
 			if !ValidName(req.To) || len(req.From) > 256 || len(req.Text) > MaxMessageBytes || strings.TrimSpace(req.Text) == "" {
 				res.Error = "invalid message"
 				n.reject(remote, alias, req, p, res.Error, audit.Warn)
@@ -348,7 +353,7 @@ func (n *Node) handleLookup(s network.Stream) {
 	}
 	// A peer only learns about agents its owner exposed to it; anything else
 	// answers exactly like an unknown name, so lookup cannot enumerate.
-	if result.Found && !exposed(policy, result.Name) {
+	if _, ok := n.exposedTarget(policy, result.Name); result.Found && !ok {
 		n.auditRemote(auditSource(remote, alias), audit.Event{Kind: "p2p.lookup.hidden", Severity: audit.Warn, Peer: alias, PeerID: remote.String(), Target: result.Name, Reason: "lookup matched an agent that is not exposed to this peer"})
 		result = LookupResponse{}
 	}
@@ -367,7 +372,7 @@ func (n *Node) signalInbound() {
 // Discovery is a bounded, authenticated address registry. It is not an agent
 // directory or an authorization server; callers must already know a Peer ID.
 func (n *Node) discover(remote peer.ID, req request) response {
-	if !n.Config.Relay {
+	if !n.cfg().Relay {
 		return response{Error: "discovery service is disabled"}
 	}
 	if len(req.Addresses) > 32 {
@@ -412,7 +417,7 @@ func (n *Node) ConnectDiscovery(ctx context.Context) error {
 	n.discoveryMu.Lock()
 	defer n.discoveryMu.Unlock()
 	var first error
-	for _, address := range n.Config.Rendezvous {
+	for _, address := range n.cfg().Rendezvous {
 		ai, _ := peer.AddrInfoFromString(address)
 		c, cancel := context.WithTimeout(ctx, rpcTimeout)
 		err := n.Host.Connect(c, *ai)
@@ -442,7 +447,7 @@ func (n *Node) ConnectDiscovery(ctx context.Context) error {
 			}
 			continue
 		}
-		for _, p := range n.Config.Peers {
+		for _, p := range n.cfg().Peers {
 			id, _ := peer.Decode(p.ID)
 			found, e := n.call(ctx, ai.ID, DiscoveryProtocol, request{Find: p.ID})
 			if e == nil && found.Error == "" {
@@ -456,7 +461,7 @@ func (n *Node) ConnectDiscovery(ctx context.Context) error {
 		}
 	}
 	saved := map[string][]string{}
-	for _, p := range n.Config.Peers {
+	for _, p := range n.cfg().Peers {
 		id, _ := peer.Decode(p.ID)
 		for _, a := range n.Host.Peerstore().Addrs(id) {
 			saved[p.ID] = append(saved[p.ID], a.String())
@@ -530,7 +535,7 @@ func (n *Node) stepLane(ctx context.Context, channels []Channel) error {
 			continue
 		}
 		stop := false
-		p, ok := n.Config.Peers[c.Peer]
+		p, ok := n.cfg().Peers[c.Peer]
 		if c.SourcePeerID != n.Host.ID().String() {
 			c.LastError = "local peer identity changed; original channel retained"
 			stop = true
@@ -560,7 +565,7 @@ func (n *Node) stepLane(ctx context.Context, channels []Channel) error {
 			if e != nil {
 				c.LastError = e.Error()
 			} else if res.Error != "" {
-				c.LastError = res.Error
+				c.LastError = Refusal(c.Peer, c.To, res.Error)
 			} else if res.ID != c.ID || res.QueueID != queueID(n.Host.ID(), c.ID) {
 				c.LastError = "invalid channel acknowledgement"
 			} else {
@@ -593,6 +598,62 @@ func (n *Node) stepLane(ctx context.Context, channels []Channel) error {
 	}
 	return nil
 }
+
+// cfg is the p2p config the node runs; Reload replaces it while the node
+// serves, so every read after New goes through here.
+func (n *Node) cfg() Config {
+	n.cfgMu.RLock()
+	defer n.cfgMu.RUnlock()
+	return n.Config
+}
+
+// exposedTarget says whether a peer with policy p may reach name, and which
+// local agent receives it. After a rename the alias kept by bp alias counts on
+// both sides until it expires: an expose entry still naming the old agent
+// covers the new one, and a peer still writing the old name reaches the new
+// agent when either name is exposed.
+func (n *Node) exposedTarget(p Peer, name string) (string, bool) {
+	var aliases map[string]string
+	if n.Aliases != nil {
+		aliases = n.Aliases()
+	}
+	if target, ok := aliases[name]; ok && (exposed(p, name) || exposed(p, target)) {
+		return target, true
+	}
+	if exposed(p, name) {
+		return name, true
+	}
+	for _, entry := range p.Expose {
+		if aliases[entry] == name {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// notExposedError is what a node answers for an agent its owner did not
+// expose to the asking peer.
+const notExposedError = "target is not exposed to this peer"
+
+// refusedPrefix starts a channel's last error when the receiving node itself
+// answered no, as opposed to a connection that failed.
+const refusedPrefix = "refused by "
+
+// Refusal is the sender-side text for a refusal from peer: it names who
+// refused and, for an agent the peer does not expose, what its owner must do.
+// The sender keeps retrying, so a fix on the other side lets the message
+// through without sending it again.
+func Refusal(peerAlias, target, reason string) string {
+	text := refusedPrefix + peerAlias + ": " + reason
+	if reason == notExposedError {
+		text += fmt.Sprintf(" (%s does not let this machine reach %s; its owner must add %s to the expose list of this machine's peer entry there and run bp p2p reload; bp keeps retrying until then)", peerAlias, target, target)
+	}
+	return text
+}
+
+// Refused says whether a channel's last error is a refusal by the receiving
+// node rather than a connection problem.
+func Refused(lastError string) bool { return strings.HasPrefix(lastError, refusedPrefix) }
 
 func exposed(p Peer, agent string) bool {
 	for _, target := range p.Expose {
@@ -684,7 +745,7 @@ func (n *Node) reportSuppressed(reports []suppressedReport) {
 			ev.Peer = "(unconfigured peers)"
 		} else {
 			ev.PeerID = r.source
-			for alias, p := range n.Config.Peers {
+			for alias, p := range n.cfg().Peers {
 				if p.ID == r.source {
 					ev.Peer = alias
 				}

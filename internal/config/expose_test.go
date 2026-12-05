@@ -76,3 +76,18 @@ func TestRenameExposedAsksForAHandEditOfYAML(t *testing.T) {
 		t.Fatalf("%v %v", peers, err)
 	}
 }
+
+func TestRenameExposedCarriesTreeEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"p2p": {"peers": {"l": {"expose": ["tree:server-cfv", "server-cfv-x", "cfv-*"]}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	peers, err := RenameExposed(path, "server-cfv", "cfv-main", false)
+	if err != nil || len(peers) != 1 {
+		t.Fatalf("%v %v", peers, err)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != `{"p2p": {"peers": {"l": {"expose": ["tree:cfv-main", "server-cfv-x", "cfv-*"]}}}}` {
+		t.Fatalf("%s", data)
+	}
+}

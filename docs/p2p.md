@@ -26,7 +26,13 @@ p2p:
 ```
 
 `laptop` is your local alias for the other machine. `expose` lists which **local**
-agents that peer may message. An empty list allows none. On the other machine,
+agents that peer may message. An empty list allows none. An entry is an agent
+name, `tree:<agent>` (that agent and every agent whose agentbook parent chain
+reaches it) or `<prefix>*` (every agent name starting with the prefix). Tree
+and prefix entries are evaluated at each message, so an agent opened later
+below the named one, or with a matching name, becomes reachable without a
+config change; use them only for a peer you trust that far. A bare `*` is
+refused: to expose everything, name the root agent's tree. On the other machine,
 use this machine's Peer ID and its own alias/expose list. Peer authentication
 does not authenticate an individual agent on that machine; incoming messages
 visibly carry an `external:sender@peer` envelope and cannot use force-busy.
@@ -56,7 +62,8 @@ still uses an older `p2p` section (they stay silent for a worker started by an
 older bp).
 
 Renamed agents keep their peers: `bp rename` changes the old name to the new
-one in every `p2p.peers.<peer>.expose` list of a JSON config (a YAML config is
+one in every `p2p.peers.<peer>.expose` list of a JSON config, `tree:<old>`
+included (a YAML config is
 reported for a hand edit) and reloads the running worker. While a `bp alias`
 for the old name is active, the worker also honours it both ways: an `expose`
 entry still naming the old agent covers the new one, and a peer still writing

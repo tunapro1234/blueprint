@@ -166,6 +166,7 @@ func (a *app) p2pCommand(args []string) error {
 		n.ResolveLookup = a.resolvePeerLookup
 		n.Aliases = a.p2pAliases
 		n.LoadConfig = a.loadP2PConfig
+		n.Parents = a.p2pParents
 		return n.Serve(ctx, a.dispatchP2P)
 	default:
 		return fmt.Errorf("usage: bp p2p id|start|stop|reload|status|channels|ping|lookup|resume|pauses|serve")
@@ -193,6 +194,16 @@ func (a *app) p2pAliases() map[string]string {
 		}
 	}
 	return found
+}
+
+// p2pParents is the agentbook's parent map for tree:<agent> expose entries.
+// An unreadable agentbook covers nothing below the named agent.
+func (a *app) p2pParents() map[string]string {
+	fleet, err := book.LoadFleet(book.Paths(a.config.Agentbooks))
+	if err != nil {
+		return nil
+	}
+	return fleet.Parents
 }
 
 // loadP2PConfig reads the p2p section of this installation's config as it is

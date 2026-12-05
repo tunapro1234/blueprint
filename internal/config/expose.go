@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 
+	"blueprint/internal/p2p"
 	"blueprint/internal/safefile"
 	"go.yaml.in/yaml/v3"
 )
 
 // RenameExposed carries a renamed agent over in the P2P expose lists: every
-// p2p.peers.<peer>.expose entry naming old is changed to name. The file is
+// p2p.peers.<peer>.expose entry naming old, alone or as tree:<old>, is
+// changed to name. A <prefix>* entry is left as written. The file is
 // edited in place, so everything else keeps its layout, and a result bp could
 // not load back is never written. It returns the peers whose lists name old,
 // changed unless dry. A YAML config is not edited; its peers are returned with
@@ -41,10 +43,14 @@ func RenameExposed(path, old, name string, dry bool) ([]string, error) {
 	if len(spans) == 0 || dry {
 		return peers, nil
 	}
-	quoted, _ := json.Marshal(name)
 	var out bytes.Buffer
 	last := 0
 	for _, span := range spans {
+		replacement := name
+		if span[2] == 1 {
+			replacement = p2p.TreeExpose + name
+		}
+		quoted, _ := json.Marshal(replacement)
 		out.Write(data[last:span[0]])
 		out.Write(quoted)
 		last = span[1]
@@ -60,11 +66,11 @@ func RenameExposed(path, old, name string, dry bool) ([]string, error) {
 	return peers, nil
 }
 
-// exposeSpans finds the byte ranges of the expose entries equal to old.
-func exposeSpans(data []byte, old string) ([][2]int, []string, error) {
+// exposeSpans finds the byte ranges of the expose entries equal to old or to
+// tree:old; the third value is 1 for a tree entry.
+func exposeSpans(data []byte, old string) ([][3]int, []string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	quoted, _ := json.Marshal(old)
-	var spans [][2]int
+	var spans [][3]int
 	var peers []string
 	err := eachMember(decoder, func(key string) error {
 		if key != "p2p" {
@@ -87,15 +93,22 @@ func exposeSpans(data []byte, old string) ([][2]int, []string, error) {
 						if _, nested := token.(json.Delim); nested {
 							return errors.New("an expose entry is not a string")
 						}
-						if text, ok := token.(string); !ok || text != old {
+						text, ok := token.(string)
+						tree := 0
+						switch {
+						case ok && text == old:
+						case ok && text == p2p.TreeExpose+old:
+							tree = 1
+						default:
 							return nil
 						}
+						quoted, _ := json.Marshal(text)
 						end := int(decoder.InputOffset())
 						start := end - len(quoted)
 						if start < 0 || !bytes.Equal(data[start:end], quoted) {
 							return fmt.Errorf("the expose entry %s of peer %s is written with escapes; edit it by hand", old, peerName)
 						}
-						spans = append(spans, [2]int{start, end})
+						spans = append(spans, [3]int{start, end, tree})
 						if !slices.Contains(peers, peerName) {
 							peers = append(peers, peerName)
 						}
@@ -202,7 +215,8 @@ func verifyExposed(data []byte, old, name string, peers []string) error {
 	}
 	for _, peer := range peers {
 		expose := got.P2P.Peers[peer].Expose
-		if slices.Contains(expose, old) || !slices.Contains(expose, name) {
+		if slices.Contains(expose, old) || slices.Contains(expose, p2p.TreeExpose+old) ||
+			!(slices.Contains(expose, name) || slices.Contains(expose, p2p.TreeExpose+name)) {
 			return fmt.Errorf("the edit did not carry peer %s over", peer)
 		}
 	}
@@ -223,7 +237,7 @@ func yamlExposing(data []byte, old string) []string {
 	}
 	var peers []string
 	for peer, p := range got.P2P.Peers {
-		if slices.Contains(p.Expose, old) {
+		if slices.Contains(p.Expose, old) || slices.Contains(p.Expose, p2p.TreeExpose+old) {
 			peers = append(peers, peer)
 		}
 	}

@@ -55,11 +55,15 @@ type Node struct {
 	// LoadConfig reads the p2p section from disk for a reload; nil refuses
 	// reloads.
 	LoadConfig func() (Config, error)
-	cfgMu      sync.RWMutex
-	limits     *limiter
-	watch      *guard.Watch
-	channelMu  sync.Mutex
-	channels   map[string]*channelLock
+	// Parents returns the agentbook's agent -> parent map, for tree:<agent>
+	// expose entries; read at each use, so a new agent below the named one
+	// is reachable at once.
+	Parents   func() map[string]string
+	cfgMu     sync.RWMutex
+	limits    *limiter
+	watch     *guard.Watch
+	channelMu sync.Mutex
+	channels  map[string]*channelLock
 }
 
 // channelLock serializes inbound handling of one (peer, channel) pair; refs
@@ -608,27 +612,68 @@ func (n *Node) cfg() Config {
 }
 
 // exposedTarget says whether a peer with policy p may reach name, and which
-// local agent receives it. After a rename the alias kept by bp alias counts on
-// both sides until it expires: an expose entry still naming the old agent
-// covers the new one, and a peer still writing the old name reaches the new
-// agent when either name is exposed.
+// local agent receives it. An expose entry is an agent name, tree:<agent>
+// (that agent and every agent whose agentbook parent chain reaches it) or
+// <prefix>* (every name starting with prefix). After a rename the alias kept
+// by bp alias counts on both sides until it expires: an entry still naming
+// the old agent covers the new one, and a peer still writing the old name
+// reaches the new agent when either name is covered.
 func (n *Node) exposedTarget(p Peer, name string) (string, bool) {
-	var aliases map[string]string
+	var aliases, parents map[string]string
 	if n.Aliases != nil {
 		aliases = n.Aliases()
 	}
-	if target, ok := aliases[name]; ok && (exposed(p, name) || exposed(p, target)) {
+	parentsRead := false
+	lineage := func() map[string]string {
+		if !parentsRead {
+			parentsRead = true
+			if n.Parents != nil {
+				parents = n.Parents()
+			}
+		}
+		return parents
+	}
+	covers := func(agent string) bool {
+		for _, entry := range p.Expose {
+			if exposeCovers(entry, agent, aliases, lineage) {
+				return true
+			}
+		}
+		return false
+	}
+	if target, ok := aliases[name]; ok && (covers(name) || covers(target)) {
 		return target, true
 	}
-	if exposed(p, name) {
+	if covers(name) {
 		return name, true
 	}
-	for _, entry := range p.Expose {
-		if aliases[entry] == name {
-			return name, true
-		}
-	}
 	return "", false
+}
+
+// exposeCovers says whether one expose entry covers agent. An entry or tree
+// root naming a renamed agent's old name stands for its new name.
+func exposeCovers(entry, agent string, aliases map[string]string, lineage func() map[string]string) bool {
+	if root, ok := strings.CutPrefix(entry, TreeExpose); ok {
+		if renamed, ok := aliases[root]; ok {
+			root = renamed
+		}
+		if agent == root {
+			return true
+		}
+		parents := lineage()
+		seen := map[string]bool{}
+		for at := parents[agent]; at != "" && !seen[at]; at = parents[at] {
+			if at == root {
+				return true
+			}
+			seen[at] = true
+		}
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(entry, "*"); ok {
+		return strings.HasPrefix(agent, prefix)
+	}
+	return entry == agent || aliases[entry] == agent
 }
 
 // notExposedError is what a node answers for an agent its owner did not
@@ -654,15 +699,6 @@ func Refusal(peerAlias, target, reason string) string {
 // Refused says whether a channel's last error is a refusal by the receiving
 // node rather than a connection problem.
 func Refused(lastError string) bool { return strings.HasPrefix(lastError, refusedPrefix) }
-
-func exposed(p Peer, agent string) bool {
-	for _, target := range p.Expose {
-		if target == agent {
-			return true
-		}
-	}
-	return false
-}
 
 // admit applies the rate limit and loop cap to a new inbound message.
 func (n *Node) admit(remote peer.ID, alias string, policy Peer, req request) error {

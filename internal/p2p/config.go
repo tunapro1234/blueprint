@@ -51,6 +51,23 @@ func ValidName(s string) bool {
 	return true
 }
 
+// TreeExpose starts an expose entry that names an agent together with every
+// agent below it in the agentbook: "tree:cfv-main".
+const TreeExpose = "tree:"
+
+// ValidExposeEntry accepts the three forms of an expose entry: an agent name,
+// "tree:<agent>" and "<prefix>*". A bare "*" is refused: exposing every agent
+// to a peer must be spelled out (tree:<root agent>).
+func ValidExposeEntry(entry string) bool {
+	if root, ok := strings.CutPrefix(entry, TreeExpose); ok {
+		return ValidName(root)
+	}
+	if prefix, ok := strings.CutSuffix(entry, "*"); ok {
+		return ValidName(prefix)
+	}
+	return ValidName(entry)
+}
+
 func (c Config) Validate() error {
 	ids := map[peer.ID]bool{}
 	for name, p := range c.Peers {
@@ -69,8 +86,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("peer %s: rate must be 0..600 and loopCap 0..1000", name)
 		}
 		for _, a := range p.Expose {
-			if !ValidName(a) {
-				return fmt.Errorf("peer %s: invalid exposed agent", name)
+			if !ValidExposeEntry(a) {
+				return fmt.Errorf("peer %s: invalid expose entry %q (an agent name, tree:<agent> or <prefix>*)", name, a)
 			}
 		}
 		for _, a := range p.Addresses {

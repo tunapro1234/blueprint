@@ -92,14 +92,14 @@ const hopMetaName = "meta.json"
 const hopBundleName = "bundle.tar.gz"
 
 func (n *Node) hopCap() int64 {
-	if n.Config.HopMaxBytes > 0 {
-		return n.Config.HopMaxBytes
+	if n.cfg().HopMaxBytes > 0 {
+		return n.cfg().HopMaxBytes
 	}
 	return HopMaxBytesDefault
 }
 
 func (n *Node) peerIDByAlias(alias string) (peer.ID, bool) {
-	p, ok := n.Config.Peers[alias]
+	p, ok := n.cfg().Peers[alias]
 	if !ok {
 		return "", false
 	}

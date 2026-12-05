@@ -34,8 +34,8 @@ type Info struct {
 }
 
 func (n *Node) Info() Info {
-	i := Info{ID: n.Host.ID().String(), PID: os.Getpid(), Addresses: n.Addresses(), Relay: n.Config.Relay, Observed: time.Now().UTC(), Peers: []PeerStatus{}}
-	for alias, p := range n.Config.Peers {
+	i := Info{ID: n.Host.ID().String(), PID: os.Getpid(), Addresses: n.Addresses(), Relay: n.cfg().Relay, Observed: time.Now().UTC(), Peers: []PeerStatus{}}
+	for alias, p := range n.cfg().Peers {
 		s := PeerStatus{Name: alias, ID: p.ID}
 		id, _ := peer.Decode(p.ID)
 		for _, c := range n.Host.Network().ConnsToPeer(id) {
@@ -94,7 +94,7 @@ func (n *Node) Serve(ctx context.Context, dispatch func([]string)) error {
 			http.Error(w, "method", 405)
 			return
 		}
-		p, ok := n.Config.Peers[r.URL.Query().Get("peer")]
+		p, ok := n.cfg().Peers[r.URL.Query().Get("peer")]
 		if !ok {
 			http.Error(w, "unknown peer", 404)
 			return
@@ -132,6 +132,25 @@ func (n *Node) Serve(ctx context.Context, dispatch func([]string)) error {
 		}
 		report := n.lookupPeers(r.Context(), query, budget)
 		_ = json.NewEncoder(w).Encode(report)
+	})
+	mux.HandleFunc("/reload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", 405)
+			return
+		}
+		if n.LoadConfig == nil {
+			http.Error(w, "this node cannot reload its config; restart it", 501)
+			return
+		}
+		next, err := n.LoadConfig()
+		if err == nil {
+			err = n.Reload(next)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(n.Info())
 	})
 	mux.HandleFunc("/stop", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -259,7 +278,7 @@ func (n *Node) serveHop(ctx context.Context) (*http.Server, chan struct{}, error
 			return
 		}
 		alias := r.URL.Query().Get("peer")
-		if _, ok := n.Config.Peers[alias]; !ok {
+		if _, ok := n.cfg().Peers[alias]; !ok {
 			http.Error(w, "unknown peer", 404)
 			return
 		}
@@ -353,6 +372,15 @@ func Control(ctx context.Context, root, method, endpoint string, result any) err
 	}
 	return nil
 }
+
+// Reload asks the live node to apply the p2p config now on disk (see
+// Node.Reload).
+func Reload(ctx context.Context, root string) (Info, error) {
+	var info Info
+	err := Control(ctx, root, http.MethodPost, "/reload", &info)
+	return info, err
+}
+
 func Ping(ctx context.Context, root, alias string) error {
 	return Control(ctx, root, http.MethodGet, "/ping?peer="+url.QueryEscape(alias), &response{})
 }
@@ -374,8 +402,8 @@ func Lookup(ctx context.Context, root, query string, budget time.Duration) (Look
 
 func (n *Node) lookupPeers(ctx context.Context, query string, budget time.Duration) LookupReport {
 	report := LookupReport{Query: query, Peers: []LookupPeerResult{}}
-	aliases := make([]string, 0, len(n.Config.Peers))
-	for alias, configured := range n.Config.Peers {
+	aliases := make([]string, 0, len(n.cfg().Peers))
+	for alias, configured := range n.cfg().Peers {
 		id, err := peer.Decode(configured.ID)
 		if err == nil && len(n.Host.Network().ConnsToPeer(id)) > 0 {
 			aliases = append(aliases, alias)
@@ -399,7 +427,7 @@ func (n *Node) lookupPeers(ctx context.Context, query string, budget time.Durati
 		go func() {
 			defer wg.Done()
 			result := LookupPeerResult{Peer: alias}
-			configured := n.Config.Peers[alias]
+			configured := n.cfg().Peers[alias]
 			id, err := peer.Decode(configured.ID)
 			if err == nil {
 				var response LookupResponse

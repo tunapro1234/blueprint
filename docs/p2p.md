@@ -45,12 +45,29 @@ bp p2p channels
 The network worker runs independently of individual agent panes. BP starts it
 when sending or opening a wrapped local CLI with P2P enabled. For unattended
 receiving, start it at login or run `bp p2p serve` under a service manager.
-`bp p2p stop` stops only this worker. After changing P2P settings, stop/start it;
-agent sessions and channel files remain intact. The worker reads the `p2p`
-section only when it starts, so an edited `expose` list takes effect only after that;
+`bp p2p stop` stops only this worker. The worker reads the `p2p` section when
+it starts; after editing `peers` (an `expose` list, limits, a new peer) or
+`hopMaxBytes`, `bp p2p reload` applies the file to the running worker without
+a restart. Changes to `listen`, `advertise`, `rendezvous`, `relay`, `mdns` or
+`enabled` still need a stop/start (reload refuses them and names the field);
+agent sessions and channel files remain intact either way.
 `bp config check` and `bp p2p status` print a warning while the running worker
 still uses an older `p2p` section (they stay silent for a worker started by an
-older bp). All machines must run a version
+older bp).
+
+Renamed agents keep their peers: `bp rename` changes the old name to the new
+one in every `p2p.peers.<peer>.expose` list of a JSON config (a YAML config is
+reported for a hand edit) and reloads the running worker. While a `bp alias`
+for the old name is active, the worker also honours it both ways: an `expose`
+entry still naming the old agent covers the new one, and a peer still writing
+the old name reaches the new agent.
+
+When the receiving machine refuses a message (for example the agent is not in
+the `expose` list it keeps for the sender), the sender's `bp msg` prints
+`WARNING: NOT DELIVERED YET: ... refused by <peer>: ...` with what the other
+side's owner must change, and `bp qstat <channel>` shows the same. The channel
+keeps retrying, so the message goes through once the other side exposes the
+agent. All machines must run a version
 that supports the `/bp/*/1.0.0` protocols.
 Lookup checks connected configured peers in parallel and returns only a canonical
 agent name and whether it is live, closed or archived. An older peer without the

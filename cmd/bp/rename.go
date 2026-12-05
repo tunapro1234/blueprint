@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +17,10 @@ import (
 
 	"blueprint/internal/book"
 	"blueprint/internal/cache"
+	bpconfig "blueprint/internal/config"
 	"blueprint/internal/identity"
 	"blueprint/internal/msgq"
+	"blueprint/internal/p2p"
 	bptmux "blueprint/internal/tmux"
 	"blueprint/internal/userhome"
 )
@@ -354,6 +357,9 @@ func (a *app) rename(args []string) error {
 	for _, change := range a.renameUsage(old, name, dry) {
 		report("update %s", change)
 	}
+
+	// 4b. P2P expose lists, so a peer that could reach the agent still can.
+	a.renameExposed(old, name, dry, report)
 
 	// 5. Live code references, reported but never edited. The launch guard is
 	// released first: the scan reads a whole folder and must never keep every
@@ -989,4 +995,32 @@ func (a *app) prepareResumeRename(old, name string, dry bool) (func() error, fun
 		}
 		return nil
 	}, release, nil
+}
+
+// renameExposed carries the agent over in the p2p expose lists of the config
+// and has a running P2P node apply them at once. A failure never undoes the
+// rename; it says what is left to do.
+func (a *app) renameExposed(old, name string, dry bool, report func(string, ...any)) {
+	peers, err := bpconfig.RenameExposed(a.config.Path, old, name, dry)
+	for _, peer := range peers {
+		report("update %s p2p.peers.%s.expose: %s -> %s", a.config.Path, peer, old, name)
+	}
+	if err != nil {
+		fmt.Fprintf(a.err, "WARNING: peers that could reach %s cannot reach %s yet: %v\n", old, name, err)
+		return
+	}
+	if dry || len(peers) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	var info p2p.Info
+	if p2p.Control(ctx, a.config.StateDir, http.MethodGet, "/status", &info) != nil {
+		return // no node running; the next one starts with the new lists
+	}
+	if _, err := p2p.Reload(ctx, a.config.StateDir); err != nil {
+		fmt.Fprintf(a.err, "WARNING: the running P2P node still exposes %s, not %s: %v; run bp p2p reload\n", old, name, err)
+		return
+	}
+	report("reload the running P2P node (pid %d)", info.PID)
 }

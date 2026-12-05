@@ -395,7 +395,9 @@ from the canonical name, `bp rename <name> <name>` reapplies it; if it already
 matches, bp reports that no repair is needed. `bp doctor` warns about
 mismatches and prints this repair command. `bp rename` also reports schemas
 that still contain the old name and leaves those committed files for a human
-to update. Native Claude and Codex `/rename` changes update the display name
+to update. It also carries the agent over in the `p2p.peers.*.expose` lists of
+a JSON config and reloads a running P2P worker, so peers keep reaching it.
+Native Claude and Codex `/rename` changes update the display name
 without changing authority ([details](configuration.md#native-rename-and-live-identity-display)).
 
 **`bp alias <old> <new>`** keeps a renamed agent's old name working while
@@ -404,7 +406,9 @@ scripts and units are converted: `bp msg <old>` and `BP_OWNER=<old>` reach
 while `<old>` is not an agent in the agentbook, so it can be made before the
 rename and never takes a live agent's messages. It lasts 30 days unless
 `--for` says otherwise (at most 90), `bp alias` and `bp status` list it, and
-`bp alias rm <old>` ends it. A `--from` label is free text and needs no alias;
+`bp alias rm <old>` ends it. The P2P worker honours it too: peers may still
+write `<old>`, and an `expose` entry naming `<old>` covers `<new>`. A
+`--from` label is free text and needs no alias;
 it keeps showing the name it states.
 
 `bp close <name>` closes the agent's session. `bp reparent <agent> <new-parent>`
@@ -705,7 +709,7 @@ project schema. More: [configuration.md](configuration.md#portable-project-schem
 
 ```sh
 bp p2p id
-bp p2p start | stop | serve
+bp p2p start | stop | reload | serve
 bp p2p status [--json]
 bp p2p ping <peer>
 bp p2p lookup <agent> [--timeout <dur>] [--json]

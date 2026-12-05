@@ -13,7 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"blueprint/internal/alias"
 	"blueprint/internal/book"
+	bpconfig "blueprint/internal/config"
 	"blueprint/internal/p2p"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -46,6 +48,11 @@ func (a *app) p2pCommand(args []string) error {
 		}
 		fmt.Fprintln(a.out, "p2p service ready")
 		return nil
+	case "reload":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: bp p2p reload")
+		}
+		return a.p2pReload()
 	case "stop":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: bp p2p stop")
@@ -157,10 +164,64 @@ func (a *app) p2pCommand(args []string) error {
 		}
 		n.Log = a.err
 		n.ResolveLookup = a.resolvePeerLookup
+		n.Aliases = a.p2pAliases
+		n.LoadConfig = a.loadP2PConfig
 		return n.Serve(ctx, a.dispatchP2P)
 	default:
-		return fmt.Errorf("usage: bp p2p id|start|stop|status|channels|ping|lookup|resume|pauses|serve")
+		return fmt.Errorf("usage: bp p2p id|start|stop|reload|status|channels|ping|lookup|resume|pauses|serve")
 	}
+}
+
+// p2pAliases is what the node needs from bp alias: the old names of renamed
+// agents that still lead to an agent, read fresh at each use.
+func (a *app) p2pAliases() map[string]string {
+	if a.config.StateDir == "" {
+		return nil
+	}
+	active, err := alias.Active(a.config.StateDir, time.Now())
+	if err != nil || len(active) == 0 {
+		return nil
+	}
+	fleet, err := book.LoadFleet(book.Paths(a.config.Agentbooks))
+	if err != nil {
+		return nil
+	}
+	found := map[string]string{}
+	for _, entry := range active {
+		if target, ok := a.aliasTarget(fleet, entry.Old); ok {
+			found[entry.Old] = target
+		}
+	}
+	return found
+}
+
+// loadP2PConfig reads the p2p section of this installation's config as it is
+// on disk now, for a node reload.
+func (a *app) loadP2PConfig() (p2p.Config, error) {
+	cfg, err := bpconfig.LoadHome(a.config.Home)
+	if err != nil {
+		return p2p.Config{}, err
+	}
+	if cfg.InvalidConfig != "" {
+		return p2p.Config{}, fmt.Errorf("%s does not parse: %s", cfg.Path, cfg.InvalidConfig)
+	}
+	if cfg.P2P == nil {
+		return p2p.Config{}, fmt.Errorf("%s has no p2p section", cfg.Path)
+	}
+	return *cfg.P2P, nil
+}
+
+// p2pReload has the live node apply the p2p config on disk, so an expose
+// change needs no restart.
+func (a *app) p2pReload() error {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	info, err := p2p.Reload(ctx, a.config.StateDir)
+	if err != nil {
+		return fmt.Errorf("p2p reload: %w", err)
+	}
+	fmt.Fprintf(a.out, "p2p node (pid %d) now runs the p2p config on disk\n", info.PID)
+	return nil
 }
 
 // warnStaleP2PConfig prints one warning line when the live P2P node runs an
@@ -376,7 +437,42 @@ func (a *app) p2pMessage(target, alias, text string) error {
 	}
 	fmt.Fprintf(a.out, "queued for %s@%s (channel: %s)\n", target, alias, c.ID)
 	a.resultLine("queued", c.ID)
+	a.reportFirstP2PAttempt(c.ID)
 	return nil
+}
+
+// p2pFirstAttemptWait bounds how long bp msg waits for the node's first try
+// of a new channel. The node tries about once a second, so a refusal by the
+// other side usually shows up well inside it. Tests shorten it.
+var p2pFirstAttemptWait = 4 * time.Second
+
+// reportFirstP2PAttempt waits briefly for the first delivery attempt of a
+// channel and says on stderr when the other side refused it, so the sender
+// learns at once that the message is not getting through instead of seeing
+// only "queued". Success and slow networks print nothing here; bp qstat
+// <channel> shows the state later.
+func (a *app) reportFirstP2PAttempt(id string) {
+	deadline := time.Now().Add(p2pFirstAttemptWait)
+	for {
+		c, err := p2p.ReadChannel(a.config.StateDir, id)
+		if err != nil {
+			return
+		}
+		if c.Attempts > 0 {
+			if p2p.Refused(c.LastError) {
+				fmt.Fprintf(a.err, "WARNING: NOT DELIVERED YET: %s@%s %s\n", c.To, c.Peer, c.LastError)
+			}
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 func (a *app) p2pChannelStatus(args []string) error {
 	if len(args) < 1 || len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
@@ -393,7 +489,9 @@ func (a *app) p2pChannelStatus(args []string) error {
 	if c.Reason != "" {
 		fmt.Fprintln(a.out, c.Reason)
 	}
-	if c.LastError != "" {
+	if p2p.Refused(c.LastError) {
+		fmt.Fprintln(a.out, "last attempt:", c.LastError)
+	} else if c.LastError != "" {
 		fmt.Fprintln(a.out, "last connection attempt:", c.LastError)
 	}
 	if !c.Updated.IsZero() {

@@ -173,7 +173,7 @@ func (d ConfigDrift) Warning() string {
 		return ""
 	}
 	return fmt.Sprintf("warning: the running P2P node (pid %d, started %s) loaded an older p2p config; "+
-		"changes to p2p.* (such as peers.<name>.expose) are not active until the node is restarted "+
-		"(restart the service unit that runs bp p2p serve, or run bp p2p stop, wait for it to exit, then bp p2p start)",
+		"changes to p2p.* (such as peers.<name>.expose) are not active yet; run bp p2p reload "+
+		"(changes to listen, advertise, rendezvous, relay or mdns need a restart of the service unit that runs bp p2p serve)",
 		d.PID, d.Started.Local().Format("2006-01-02 15:04:05 MST"))
 }

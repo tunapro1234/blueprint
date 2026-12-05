@@ -1,12 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"blueprint/internal/alias"
 	"blueprint/internal/book"
+	"blueprint/internal/p2p"
 )
 
 // After a rename the old name keeps working: bp msg <old> reaches the new
@@ -77,4 +82,62 @@ func fleetOf(t *testing.T, a *app) book.Fleet {
 		t.Fatal(err)
 	}
 	return fleet
+}
+
+// The P2P node sees an alias only once the old name is no longer an agent.
+func TestP2PAliasesSkipLiveOldNames(t *testing.T) {
+	a, _ := scopeApp(t)
+	a.config.StateDir = t.TempDir()
+	if err := a.aliasCommand([]string{"old-owner", "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.aliasCommand([]string{"child", "sibling"}); err != nil {
+		t.Fatal(err)
+	}
+	got := a.p2pAliases()
+	if len(got) != 1 || got["old-owner"] != "owner" {
+		t.Fatalf("aliases %v", got)
+	}
+}
+
+// bp rename carries the agent over in the p2p expose lists of the config.
+func TestRenameCarriesP2PExposeEntries(t *testing.T) {
+	a, _ := scopeApp(t)
+	a.config.StateDir = t.TempDir()
+	a.config.Path = filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(a.config.Path, []byte(`{"p2p": {"peers": {"laptop": {"id": "x", "expose": ["worktrack", "blueprint"]}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	report := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	a.renameExposed("worktrack", "cfv-worktrack", true, report)
+	if len(lines) != 1 || !strings.Contains(lines[0], "p2p.peers.laptop.expose: worktrack -> cfv-worktrack") {
+		t.Fatalf("dry run report %q", lines)
+	}
+	a.renameExposed("worktrack", "cfv-worktrack", false, report)
+	data, _ := os.ReadFile(a.config.Path)
+	if !strings.Contains(string(data), `["cfv-worktrack", "blueprint"]`) {
+		t.Fatalf("config after rename: %s", data)
+	}
+}
+
+// bp msg agent@peer says at once when the peer refused the message.
+func TestRemoteSendReportsARefusal(t *testing.T) {
+	a := forceApp(t, testOutput(t))
+	cfg := p2p.Config{Enabled: true, Peers: map[string]p2p.Peer{"server": {ID: "12D3KooWLRPJAA5o6Z6ATMLBjbQyd3Bw3FsnYv5F7XVcbXoQX1bC"}}}
+	c, err := p2p.Enqueue(a.config.StateDir, cfg, "server", "cfv-worktrack", "main", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(a.config.StateDir, "p2p", "outbox", c.ID+".json")
+	c.Attempts, c.LastError = 1, p2p.Refusal("server", "cfv-worktrack", "target is not exposed to this peer")
+	data, _ := json.Marshal(c)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.reportFirstP2PAttempt(c.ID)
+	got := readTestOutput(t, a.err)
+	if !strings.Contains(got, "NOT DELIVERED YET: cfv-worktrack@server refused by server") || !strings.Contains(got, "server does not let this machine reach cfv-worktrack") {
+		t.Fatalf("stderr %q", got)
+	}
 }

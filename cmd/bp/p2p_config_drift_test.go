@@ -143,7 +143,7 @@ func TestConfigCheckWarnsAboutStaleP2PNode(t *testing.T) {
 		t.Fatalf("stale node: out=%q", out)
 	}
 	if !strings.HasPrefix(errOut, warning) || strings.Count(errOut, "\n") != 1 ||
-		!strings.Contains(errOut, "peers.<name>.expose") || !strings.Contains(errOut, "bp p2p stop") {
+		!strings.Contains(errOut, "peers.<name>.expose") || !strings.Contains(errOut, "bp p2p reload") {
 		t.Fatalf("stale node: err=%q", errOut)
 	}
 	out, errOut = run(t, "p2p", "status")

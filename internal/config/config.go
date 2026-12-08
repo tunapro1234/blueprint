@@ -18,6 +18,7 @@ import (
 	"blueprint/internal/messagetext"
 	"blueprint/internal/ntfy"
 	"blueprint/internal/p2p"
+	bptmux "blueprint/internal/tmux"
 	"blueprint/internal/userhome"
 	"go.yaml.in/yaml/v3"
 )
@@ -61,6 +62,7 @@ type Config struct {
 	ClaudeAccounts      ClaudeAccountsConfig    `json:"claudeAccounts" yaml:"claudeAccounts"`
 	Announce            AnnounceConfig          `json:"announce" yaml:"announce"`
 	Delivery            DeliveryConfig          `json:"delivery" yaml:"delivery"`
+	ClaudeChoices       ClaudeChoicesConfig     `json:"claudeChoices" yaml:"claudeChoices"`
 	// Modules records which opt-in modules are enabled (internal/modules).
 	// ModulesSet is false when the file has no modules key: an install from
 	// before modules existed, which internal/modules migrates.
@@ -93,6 +95,27 @@ type AnnounceConfig struct {
 // DefaultAnnounceRate is how many warm agents an announcement reaches per
 // minute when the config does not say.
 const DefaultAnnounceRate = 6
+
+// ClaudeChoicesConfig says how bp treats a choice screen Claude Code draws in
+// place of the composer (2.1.334: "Autocompact now defaults to 400k tokens").
+// bp answers it at bp open and from the daemon: Answers first, then the
+// built-in ones (tmux.DefaultChoiceAnswers, each keeping the current
+// setting); a notice no answer names ("Esc to close") is closed unless
+// LeaveUnknown. Off leaves every such screen to a person.
+type ClaudeChoicesConfig struct {
+	Off          bool                  `json:"off,omitempty" yaml:"off,omitempty"`
+	LeaveUnknown bool                  `json:"leaveUnknown,omitempty" yaml:"leaveUnknown,omitempty"`
+	Answers      []bptmux.ChoiceAnswer `json:"answers,omitempty" yaml:"answers,omitempty"`
+}
+
+// Policy is the choice policy, or nil when Off.
+func (c ClaudeChoicesConfig) Policy() *bptmux.ChoicePolicy {
+	if c.Off {
+		return nil
+	}
+	answers := append(append([]bptmux.ChoiceAnswer(nil), c.Answers...), bptmux.DefaultChoiceAnswers...)
+	return &bptmux.ChoicePolicy{Answers: answers, LeaveUnknown: c.LeaveUnknown}
+}
 
 // DeliveryConfig tunes message delivery. Batch (off by default) lets the
 // queue paste the plain local messages waiting next in a Claude agent's line
@@ -481,6 +504,11 @@ func loadWithWarning(getenv func(string) string, stat func(string) (os.FileInfo,
 	if result.P2P != nil {
 		if err := result.P2P.Validate(); err != nil {
 			return Config{}, fmt.Errorf("parse %s: p2p: %w", path, err)
+		}
+	}
+	for i, answer := range result.ClaudeChoices.Answers {
+		if strings.TrimSpace(answer.Title) == "" || strings.TrimSpace(answer.Option) == "" {
+			return Config{}, fmt.Errorf("parse %s: claudeChoices.answers[%d]: title and option are both required", path, i)
 		}
 	}
 	if err := validateAPI(result.API); err != nil {

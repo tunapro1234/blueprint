@@ -568,6 +568,9 @@ type Client struct {
 	Now            func() time.Time
 	exec           func(context.Context, []byte, ...string) ([]byte, error)
 	statusSnapshot *statusSnapshot
+	// Choices, when set, lets Open answer a Claude choice screen drawn at
+	// start-up (config claudeChoices); nil leaves every one to a person.
+	Choices *ChoicePolicy
 }
 
 type statusSnapshot struct {
@@ -3657,17 +3660,27 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	progress("harness ready")
 	c.Sleep(time.Second)
 	// A choice screen Claude draws at start-up (2.1.334: "Autocompact now
-	// defaults to 400k tokens") sits where the composer would be. Its answer
-	// changes the person's settings, so bp presses nothing: it says so, and the
-	// startup commands and onboarding prompt, which could only fail on it, are
-	// not sent.
+	// defaults to 400k tokens") sits where the composer would be. bp answers
+	// it when the choice policy names it (or closes a notice), then goes on;
+	// otherwise it says so, and the startup commands and onboarding prompt,
+	// which could only fail on it, are not sent.
 	choice := ""
 	if !opts.Codex && !opts.Hermes && !opts.OpenCode {
 		if pane, err := c.Capture(ctx, session); err == nil {
 			if title, ok := ClaudeChoiceScreen(pane); ok {
 				choice = title
-				if warn != nil {
-					warn("WARNING: " + session + " is showing a Claude choice screen (\"" + title + "\"); bp does not answer it. Answer it in the pane (bp attach " + session + "); messages wait in the queue until then. Startup commands and the onboarding prompt were not sent.")
+				if c.Choices != nil {
+					_, what, err := c.AnswerClaudeChoice(ctx, session, *c.Choices)
+					if err == nil {
+						progress("answered Claude choice screen \"" + title + "\": " + what)
+						choice = ""
+						c.Sleep(time.Second)
+					} else if !errors.Is(err, ErrChoiceLeft) && warn != nil {
+						warn("WARNING: " + session + ": answering the Claude choice screen failed: " + err.Error())
+					}
+				}
+				if choice != "" && warn != nil {
+					warn("WARNING: " + session + " is showing a Claude choice screen (\"" + title + "\") that bp did not answer. Answer it in the pane (bp attach " + session + "), or add one under claudeChoices.answers in the config; messages wait in the queue until then. Startup commands and the onboarding prompt were not sent.")
 				}
 			}
 		}

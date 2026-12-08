@@ -38,9 +38,11 @@ type Service struct {
 	config config.Config
 	state  *State
 	tmux   *bptmux.Client
-	queue  *msgq.Queue
-	log    *log.Logger
-	wg     sync.WaitGroup
+	// choices remembers the Claude choice screens already alarmed about.
+	choices claudeChoiceMemory
+	queue   *msgq.Queue
+	log     *log.Logger
+	wg      sync.WaitGroup
 	// serverProcessAlive reports whether a tmux server process of this user
 	// is running; nil scans /proc (tmuxServerProcessAlive). Tests inject it.
 	serverProcessAlive func() bool
@@ -209,6 +211,12 @@ func (s *Service) Run(ctx context.Context) {
 			_, err := tokens.Collect(config)
 			return err
 		})
+	})
+	// A Claude choice screen (an account switch brings the autocompact notice
+	// to every Claude agent on the default login) stops delivery to that
+	// agent until it is answered; see claudechoice.go.
+	s.startLoop(ctx, claudeChoiceJob, time.Minute, 2*time.Minute, func(run context.Context, interval time.Duration) {
+		s.tracked(run, claudeChoiceJob, interval, func() error { return s.claudeChoicePass(run) })
 	})
 	// One hourly sweep carries four watchdogs. The blocked-queue watchdog is
 	// delivery integrity and runs on every install; the busy-detector,

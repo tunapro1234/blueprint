@@ -336,6 +336,7 @@ func main() {
 	// Records the modules an install from before modules already uses.
 	config = modules.Init(config)
 	a := &app{ctx: ctx, config: config, tmux: bptmux.New(), queue: msgq.New(config.MsgqRoot), out: os.Stdout, err: os.Stderr}
+	a.tmux.Choices = config.ClaudeChoices.Policy()
 	args := os.Args[1:]
 	if len(args) == 0 {
 		args = []string{"status"}

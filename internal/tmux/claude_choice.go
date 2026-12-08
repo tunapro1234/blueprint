@@ -7,9 +7,10 @@ import (
 // BlockedByClaudeChoice is the reason a Claude pane shows while a choice
 // screen Claude Code drew on its own is open in place of the composer (for
 // example the 2.1.334 startup notice "Autocompact now defaults to 400k
-// tokens" with Apply / Keep options). The answer changes the person's
-// settings, so bp never presses a key on it; it waits and says so.
-const BlockedByClaudeChoice = "Claude is showing a choice screen; bp does not answer it — answer it in the pane"
+// tokens" with Apply / Keep options). The daemon answers the ones the
+// choice policy names within a few minutes (claude_choice_answer.go); any
+// other stays for a person.
+const BlockedByClaudeChoice = "Claude is showing a choice screen; bp answers known ones within a few minutes, otherwise answer it in the pane"
 
 // ClaudeChoiceScreen recognizes a Claude Code choice screen at the bottom of
 // the pane and returns its title. The layout, measured with 2.1.334:

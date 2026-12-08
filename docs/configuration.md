@@ -363,6 +363,35 @@ setting.
 decision and which dead accounts the daemon would alert about, and changes
 nothing.
 
+## Claude choice screens
+
+Claude Code sometimes draws a choice screen in place of the composer, for
+example "Autocompact now defaults to 400k tokens" (asked once per account, so
+an account switch brings it to every Claude agent). No message reaches an
+agent while it is open. bp answers it:
+
+- at `bp open`, before the startup commands, and
+- from the daemon every two minutes (job `claude-choice`), for agents that
+  were already running.
+
+Built-in answers keep the current setting ("Keep 300k" on the autocompact
+notice). A notice no answer names, with the footer "Esc to close", is closed
+with Esc. Anything else stays for a person, and the daemon alarms once.
+
+```json
+"claudeChoices": {
+  "answers": [{ "title": "Autocompact now defaults to", "option": "Apply (all" }],
+  "leaveUnknown": false,
+  "off": false
+}
+```
+
+`answers` are tried before the built-in ones; `title` and `option` compare
+the start of the screen title and of the option label, case ignored.
+`leaveUnknown` stops the Esc on unnamed notices; `off` leaves every choice
+screen to a person. bp moves the cursor one row at a time, checks the
+highlighted label before Enter, and stops if it is not the one it meant.
+
 ## Turning off new Codex sessions
 
 An installation that has moved its agents off Codex can say so once:

@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -77,11 +78,31 @@ type fakeChoicePane struct {
 	closed bool
 	keys   []string
 	stuck  bool
+	modal  bool // draw an account selection instead of the autocompact notice
+}
+
+var accountOptions = []string{"Continue with this account", "Continue, don't ask again", "Start a new session"}
+
+func (f *fakeChoicePane) accountScreen() string {
+	var b strings.Builder
+	b.WriteString("● Done.\n\n────────────────────────────────\n Choose an account\n\n This session belongs to another account.\n\n")
+	for i, option := range accountOptions {
+		mark := "  "
+		if i == f.cursor {
+			mark = "❯ "
+		}
+		fmt.Fprintf(&b, " %s%d. %s\n", mark, i+1, option)
+	}
+	b.WriteString("\n Enter to confirm · Esc to cancel\n")
+	return b.String()
 }
 
 func (f *fakeChoicePane) screen() string {
 	if f.closed {
 		return "────\n❯ \n────\n  bypass permissions on\n"
+	}
+	if f.modal {
+		return f.accountScreen()
 	}
 	options := []string{"Apply (all models)", "Apply (Haiku 5.5 only)", "Keep 300k"}
 	var b strings.Builder
@@ -158,5 +179,53 @@ func TestAnswerClaudeChoiceWithoutScreenDoesNothing(t *testing.T) {
 	choice, what, err := pane.client().AnswerClaudeChoice(context.Background(), "lab", ChoicePolicy{Answers: DefaultChoiceAnswers})
 	if err != nil || choice.Title != "" || what != "" || len(pane.keys) != 0 {
 		t.Fatalf("choice %+v what %q err %v keys %v", choice, what, err, pane.keys)
+	}
+}
+
+func TestParseClaudeModalReadsAnAccountSelection(t *testing.T) {
+	pane := &fakeChoicePane{modal: true, cursor: 1}
+	choice, ok := ParseClaudeModal(pane.screen())
+	if !ok || choice.Title != "Choose an account" || choice.Cursor != 1 || !slices.Equal(choice.Options, accountOptions) {
+		t.Fatalf("%v %+v", ok, choice)
+	}
+	for _, screen := range []string{
+		"────\n❯ \n────\n  bypass permissions on\n",
+		"● Options:\n ❯ 1. one\n   2. two\n────\n❯ say Enter to confirm\n────\n  ? for shortcuts\n",
+	} {
+		if choice, ok := ParseClaudeModal(screen); ok {
+			t.Fatalf("composer read as a selection: %+v", choice)
+		}
+	}
+}
+
+func TestPickChoiceOption(t *testing.T) {
+	choice := ClaudeChoice{Options: accountOptions}
+	for option, want := range map[string]int{"2": 1, "start": 2, "Continue with this account": 0, "continue, don't": 1} {
+		if got, err := PickChoiceOption(choice, option); err != nil || got != want {
+			t.Fatalf("%q: %d %v", option, got, err)
+		}
+	}
+	for _, option := range []string{"continue", "4", "0", "nope", ""} {
+		if _, err := PickChoiceOption(choice, option); err == nil {
+			t.Fatalf("%q picked an option", option)
+		}
+	}
+}
+
+func TestAnswerClaudeModalPicksTheNamedOption(t *testing.T) {
+	pane := &fakeChoicePane{modal: true}
+	choice, what, err := pane.client().AnswerClaudeModal(context.Background(), "lab", "2")
+	if err != nil || choice.Title != "Choose an account" || what != `picked "Continue, don't ask again"` {
+		t.Fatalf("choice %+v what %q err %v", choice, what, err)
+	}
+	if !slices.Equal(pane.keys, []string{"Down", "Enter"}) || !pane.closed {
+		t.Fatalf("keys %v closed %v", pane.keys, pane.closed)
+	}
+}
+
+func TestAnswerClaudeModalRefusesAnAmbiguousOption(t *testing.T) {
+	pane := &fakeChoicePane{modal: true}
+	if _, _, err := pane.client().AnswerClaudeModal(context.Background(), "lab", "continue"); err == nil || len(pane.keys) != 0 {
+		t.Fatalf("err %v keys %v", err, pane.keys)
 	}
 }

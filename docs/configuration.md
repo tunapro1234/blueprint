@@ -392,6 +392,9 @@ the start of the screen title and of the option label, case ignored.
 screen to a person. bp moves the cursor one row at a time, checks the
 highlighted label before Enter, and stops if it is not the one it meant.
 
+To answer one by hand, safely, use `bp answer <agent> [<option>]` (see
+usage.md).
+
 ## Owner radar chain
 
 With the monitor module on, the daemon runs the owner server's radar chain

@@ -206,6 +206,7 @@ bp q [--retry]
 bp qcancel <channel-id>...
 bp qclear [--dry-run] <channel-id>
 bp peek work                              # bp peek <name> [n]
+bp answer work 2                          # bp answer <name> [<option>]
 bp whoami
 bp announce [--now | --rate N] [--dry-run] [--] <message...>
 ```
@@ -277,6 +278,20 @@ over from before an update still runs the old binary. `bp qcancel` withdraws
 queued messages; a send already in progress refuses the cancellation rather
 than claiming the recipient can no longer receive it. `bp peek <name> [n]`
 prints the last `n` non-empty lines of the agent's screen (default 8).
+
+`bp answer <name>` shows the selection Claude Code is drawing in place of an
+agent's composer (an account question such as "This session belongs to another
+account", a confirmation, a settings notice): its title, numbered options and
+the highlighted one. No message reaches the agent until it is answered.
+`bp answer <name> <option>` picks one, by number, by label, or by the start of
+exactly one label (case ignored; an ambiguous start is refused). bp holds the
+agent's pane lock while it answers, so the queue cannot paste into the pane in
+the middle, moves the cursor one row at a time, checks the highlighted row
+before Enter, confirms the selection is gone, and then runs a delivery pass.
+Use it instead of typing keys into the pane. Root, bp, the WhatsApp channels
+and any verified agent above the target in the hierarchy may answer; each
+answer is written to the audit log. Screens met at every account switch can be
+answered without anyone: see `claudeChoices` in configuration.md.
 
 `bp qclear <channel-id>` erases bp's own unsent paste of one message from its
 target's composer, for a message that should no longer be delivered. While

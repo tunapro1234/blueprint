@@ -121,6 +121,7 @@ bp shell <server> [agent]    # interactive remote shell, or remote bp attach
 bp q [--retry] | bp qstat <channel-id> | bp qcancel <channel-id>...
 bp qclear [--dry-run] <channel-id>  # erase bp's own unsent paste of that message from the composer
 bp peek <name> [n]
+bp answer <agent> [<option>]  # show the Claude selection blocking an agent, or pick an option (number or label)
 bp wa send [--to <target>] [--reply <msgId>] [--from <label>] [--mention <jid|number>]... [--mention-all] <message...>
                              # --from states the sender outside tmux (cron, scripts);
                              # inside a pane the session name is the sender
@@ -558,6 +559,8 @@ func (a *app) run(args []string) error {
 		return a.announce(args[1:])
 	case "compact":
 		return a.compact(args[1:])
+	case "answer":
+		return a.answer(args[1:])
 	case "workflow":
 		return a.workflow(args[1:])
 	case "wait":

@@ -100,29 +100,34 @@ func collectOpencode(config Config, checkpoints map[string]checkpoint, names res
 	if len(config.OpencodeCommand) == 0 || config.OpencodeCommand[0] == "" {
 		return nil, 0
 	}
-	if _, err := exec.LookPath(config.OpencodeCommand[0]); err != nil {
-		return nil, 0
-	}
 	// `opencode db path` creates an empty database when there is none, so a
 	// machine with opencode installed but never used is left alone: without
 	// opencode's data folder there is nothing to count.
-	if !opencodeDataDirExists() {
+	dataDir, ok := opencodeDataDir()
+	if !ok {
 		return nil, 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opencodeTimeout)
 	defer cancel()
-	out, err := runOpencode(ctx, config.OpencodeCommand, "db", "path")
-	if err != nil {
-		fmt.Fprintf(config.Log, "tokens collect: opencode skipped: db path: %v\n", err)
-		return nil, 0
-	}
-	dbPath := lastLine(out)
-	if !filepath.IsAbs(dbPath) {
-		fmt.Fprintf(config.Log, "tokens collect: opencode skipped: db path printed no absolute path\n")
-		return nil, 0
-	}
+	haveOpencode := onPath(config.OpencodeCommand)
+	dbPath := filepath.Join(dataDir, "opencode.db")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil, 0
+		if !haveOpencode {
+			return nil, 0
+		}
+		out, err := runOpencode(ctx, config.OpencodeCommand, "db", "path")
+		if err != nil {
+			fmt.Fprintf(config.Log, "tokens collect: opencode skipped: db path: %v\n", err)
+			return nil, 0
+		}
+		dbPath = lastLine(out)
+		if !filepath.IsAbs(dbPath) {
+			fmt.Fprintf(config.Log, "tokens collect: opencode skipped: db path printed no absolute path\n")
+			return nil, 0
+		}
+		if _, err := os.Stat(dbPath); err != nil {
+			return nil, 0
+		}
 	}
 	key := "opencode:" + dbPath
 	cp := checkpoints[key]
@@ -132,7 +137,18 @@ func collectOpencode(config Config, checkpoints map[string]checkpoint, names res
 	if cp.Watermark == 0 || lower < floorMS {
 		lower = floorMS
 	}
-	out, err = runOpencode(ctx, config.OpencodeCommand, "db", "--format", "json", fmt.Sprintf(opencodeQuery, lower))
+	query := fmt.Sprintf(opencodeQuery, lower)
+	var out []byte
+	var err error
+	switch {
+	case onPath(config.SqliteCommand):
+		// Direct and read-only; also works where `opencode db <query>` does not.
+		out, err = runOpencode(ctx, config.SqliteCommand, "-readonly", "-json", dbPath, query)
+	case haveOpencode:
+		out, err = runOpencode(ctx, config.OpencodeCommand, "db", "--format", "json", query)
+	default:
+		return nil, 0
+	}
 	if err != nil {
 		fmt.Fprintf(config.Log, "tokens collect: opencode skipped: query: %v\n", err)
 		return nil, 0
@@ -279,6 +295,10 @@ func lastLine(out []byte) string {
 // jsonArray trims anything printed before the JSON array (a notice on stdout).
 func jsonArray(out []byte) []byte {
 	out = bytes.TrimSpace(out)
+	if len(out) == 0 {
+		// sqlite3 -json prints nothing for no rows.
+		return []byte("[]")
+	}
 	if index := bytes.IndexByte(out, '['); index > 0 {
 		out = out[index:]
 	}
@@ -300,17 +320,27 @@ func stripANSI(text string) string {
 	return result.String()
 }
 
-// opencodeDataDirExists reports whether opencode's data folder
-// ($XDG_DATA_HOME/opencode, else ~/.local/share/opencode) exists.
-func opencodeDataDirExists() bool {
+// onPath reports whether command names a program that can be run.
+func onPath(command []string) bool {
+	if len(command) == 0 || command[0] == "" {
+		return false
+	}
+	_, err := exec.LookPath(command[0])
+	return err == nil
+}
+
+// opencodeDataDir returns opencode's data folder ($XDG_DATA_HOME/opencode,
+// else ~/.local/share/opencode) and whether it exists.
+func opencodeDataDir() (string, bool) {
 	base := os.Getenv("XDG_DATA_HOME")
 	if base == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return false
+			return "", false
 		}
 		base = filepath.Join(home, ".local", "share")
 	}
-	info, err := os.Stat(filepath.Join(base, "opencode"))
-	return err == nil && info.IsDir()
+	dir := filepath.Join(base, "opencode")
+	info, err := os.Stat(dir)
+	return dir, err == nil && info.IsDir()
 }

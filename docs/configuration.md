@@ -392,6 +392,20 @@ the start of the screen title and of the option label, case ignored.
 screen to a person. bp moves the cursor one row at a time, checks the
 highlighted label before Enter, and stops if it is not the one it meant.
 
+A screen an answer opens (an account selection's "Continue, and don't ask
+again" asks "Continue this session as <account>?") is answered at once when
+an answer names it too, for example:
+
+```json
+"answers": [
+  { "title": "This session belongs to another account", "option": "Continue, and don't ask again" },
+  { "title": "Continue this session as", "option": "Continue" }
+]
+```
+
+Footers are compared in lower case, and a screen drawn in a box reads the
+same as one under a rule.
+
 To answer one by hand, safely, use `bp answer <agent> [<option>]` (see
 usage.md).
 

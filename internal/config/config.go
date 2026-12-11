@@ -63,6 +63,10 @@ type Config struct {
 	Announce            AnnounceConfig          `json:"announce" yaml:"announce"`
 	Delivery            DeliveryConfig          `json:"delivery" yaml:"delivery"`
 	ClaudeChoices       ClaudeChoicesConfig     `json:"claudeChoices" yaml:"claudeChoices"`
+	// WatchRadar runs the monitor module's radar chain (model_watch.py and
+	// reactions.py every 30 minutes) from the daemon. Unset means on; false
+	// (or env BP_WATCH_RADAR=0) leaves it to an external service.
+	WatchRadar *bool `json:"watchRadar,omitempty" yaml:"watchRadar,omitempty"`
 	// Modules records which opt-in modules are enabled (internal/modules).
 	// ModulesSet is false when the file has no modules key: an install from
 	// before modules existed, which internal/modules migrates.

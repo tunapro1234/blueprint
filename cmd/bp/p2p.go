@@ -375,18 +375,33 @@ var fleetCollect struct {
 	last time.Time
 }
 
+// fleetCollectWait is how long a peer query waits for the refresh. The asking
+// side gives up after 12 seconds, and a slow opencode start on a phone can take
+// longer than that; a refresh still running when the wait ends finishes in the
+// background and the answer uses the store as it is.
+const fleetCollectWait = 8 * time.Second
+
 // refreshFleetTokens brings the token store up to date before a peer query
 // is answered, at most once a minute. A machine without a bp daemon (a phone
 // running only the P2P node) has nothing else that collects, so its answer
 // would otherwise stay empty. A failed collect still serves the store as is.
 func refreshFleetTokens(config tokens.Config) {
 	fleetCollect.Lock()
-	defer fleetCollect.Unlock()
 	if time.Since(fleetCollect.last) < fleetCollectEvery {
+		fleetCollect.Unlock()
 		return
 	}
 	fleetCollect.last = time.Now()
-	_, _ = tokens.Collect(config)
+	fleetCollect.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = tokens.Collect(config)
+	}()
+	select {
+	case <-done:
+	case <-time.After(fleetCollectWait):
+	}
 }
 
 func formatP2PLookupTip(query string, result p2p.LookupPeerResult) string {

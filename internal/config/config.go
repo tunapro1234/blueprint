@@ -355,6 +355,8 @@ type overrides struct {
 	Announce            *announceOverrides       `json:"announce" yaml:"announce"`
 	Delivery            *deliveryOverrides       `json:"delivery" yaml:"delivery"`
 	Modules             *map[string]bool         `json:"modules" yaml:"modules"`
+	ClaudeChoices       *ClaudeChoicesConfig     `json:"claudeChoices" yaml:"claudeChoices"`
+	WatchRadar          *bool                    `json:"watchRadar" yaml:"watchRadar"`
 }
 
 type claudeAccountsOverrides struct {
@@ -656,6 +658,13 @@ func defaultCLIUpdates() map[string][]string {
 }
 
 func apply(result *Config, values overrides) {
+	if values.ClaudeChoices != nil {
+		result.ClaudeChoices = *values.ClaudeChoices
+	}
+	if values.WatchRadar != nil {
+		enabled := *values.WatchRadar
+		result.WatchRadar = &enabled
+	}
 	if values.Modules != nil {
 		result.ModulesSet = true
 		result.Modules = make(map[string]bool, len(*values.Modules))

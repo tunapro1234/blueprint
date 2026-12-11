@@ -385,3 +385,33 @@ func TestExampleShipsDeliveryCommentedOut(t *testing.T) {
 		t.Fatalf("uncommented block = %+v, %v\n%s", cfg.Delivery, err, strings.Join(block, "\n"))
 	}
 }
+
+// claudeChoices and watchRadar were declared on Config but missing from the
+// file overrides, so a config file never reached them.
+func TestClaudeChoicesAndWatchRadarComeFromTheFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BP_HOME", home)
+	body := `{"claudeChoices":{"answers":[{"title":"This session belongs to another account","option":"Continue, and"}],"leaveUnknown":true},"watchRadar":false}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ClaudeChoices.Answers) != 1 || cfg.ClaudeChoices.Answers[0].Option != "Continue, and" || !cfg.ClaudeChoices.LeaveUnknown {
+		t.Fatalf("claudeChoices = %+v", cfg.ClaudeChoices)
+	}
+	if policy := cfg.ClaudeChoices.Policy(); policy == nil || len(policy.Answers) < 2 || policy.Answers[0].Title != "This session belongs to another account" {
+		t.Fatalf("policy = %+v", policy)
+	}
+	if cfg.WatchRadar == nil || *cfg.WatchRadar {
+		t.Fatalf("watchRadar = %v", cfg.WatchRadar)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"claudeChoices":{"answers":[{"title":"x"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHome(home); err == nil {
+		t.Fatal("an answer without an option was accepted")
+	}
+}

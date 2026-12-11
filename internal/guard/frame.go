@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"blueprint/internal/safefile"
 )
 
 // Source says where inbound text came from. Only fields the receiving bp
@@ -134,7 +136,7 @@ func createKey(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Link(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := safefile.PlaceNew(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	return nil

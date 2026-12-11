@@ -23,6 +23,7 @@ import (
 	bpconfig "blueprint/internal/config"
 	"blueprint/internal/identity"
 	"blueprint/internal/projectschema"
+	"blueprint/internal/safefile"
 	bptmux "blueprint/internal/tmux"
 )
 
@@ -412,7 +413,7 @@ func writeAtomicNoReplace(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Link(name, path); err != nil {
+	if err := safefile.PlaceNew(name, path); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			existing, readErr := os.ReadFile(path)
 			if readErr == nil && bytes.Equal(existing, data) {

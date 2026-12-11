@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"blueprint/internal/safefile"
 )
 
 const (
@@ -90,7 +92,7 @@ func (o *Outbox) Enqueue(peer, to, from, text string) (string, error) {
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return "", statErr
 		}
-		err = os.Link(tmpName, path)
+		err = safefile.PlaceNew(tmpName, path)
 		if errors.Is(err, os.ErrExist) {
 			id = fmt.Sprintf("%s-%06d", base, suffix)
 			message.ID = id

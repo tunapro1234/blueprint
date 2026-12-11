@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -113,11 +114,11 @@ func New(ctx context.Context, root string, cfg Config, q *msgq.Queue) (*Node, er
 		lock.Close()
 		return nil, err
 	}
-	listen := cfg.Listen
-	if len(listen) == 0 {
-		listen = []string{"/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"}
+	listenOpt := libp2p.ListenAddrStrings(cfg.Listen...)
+	if len(cfg.Listen) == 0 {
+		listenOpt = defaultListen(runtime.GOOS)
 	}
-	opts := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrStrings(listen...), libp2p.EnableRelay(), libp2p.EnableHolePunching(), libp2p.DisableMetrics()}
+	opts := []libp2p.Option{libp2p.Identity(key), listenOpt, libp2p.EnableRelay(), libp2p.EnableHolePunching(), libp2p.DisableMetrics()}
 	if cfg.Relay {
 		opts = append(opts, libp2p.ForceReachabilityPublic(), libp2p.EnableNATService())
 	}
@@ -834,4 +835,16 @@ func rules(fs []guard.Finding) string {
 		}
 	}
 	return strings.Join(out, ",")
+}
+
+// defaultListen is the listen option when the config names none: every
+// interface, TCP and QUIC. An Android app may not read the interface list
+// (netlink is closed to apps since Android 11), so libp2p would log an
+// error on every address refresh; a phone dials out and needs no listener,
+// so there it listens nowhere.
+func defaultListen(goos string) libp2p.Option {
+	if goos == "android" {
+		return libp2p.NoListenAddrs
+	}
+	return libp2p.ListenAddrStrings("/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1")
 }

@@ -1,6 +1,7 @@
 package tokens
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -43,8 +44,13 @@ exit 2
 func newFakeOpencode(t *testing.T) fakeOpencode {
 	t.Helper()
 	// Never let anything reach a real opencode database.
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", "")
+	// opencode's data folder must exist for the source to be read at all.
+	if err := os.MkdirAll(filepath.Join(home, ".local", "share", "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	fake := fakeOpencode{dir: dir, script: filepath.Join(dir, "opencode"), db: filepath.Join(dir, "opencode.db")}
 	if err := os.WriteFile(fake.script, []byte(fakeOpencodeScript), 0o755); err != nil {
@@ -393,5 +399,31 @@ func TestOpencodeStoredRecordIsReattributed(t *testing.T) {
 	sub := names.normalizeRawAgent(RawRecord{Src: "opencode", Agent: "/work/alpha", Owner: "/work/alpha", Kind: "subagent"})
 	if sub.Agent != "alpha" || sub.Owner != "alpha" || sub.rollupAgent() != "alpha" {
 		t.Fatalf("subagent record = %+v", sub)
+	}
+}
+
+// `opencode db path` creates an empty database when there is none, so without
+// opencode's data folder bp must not run opencode at all.
+func TestOpencodeIsNotRunWithoutItsDataFolder(t *testing.T) {
+	fake := newFakeOpencode(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(home, ".local")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.dir, "fail"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	config := testConfig(t, time.Now())
+	config.Log = &log
+	config.OpencodeCommand = []string{fake.script}
+	if _, err := Collect(config); err != nil {
+		t.Fatal(err)
+	}
+	if log.Len() != 0 {
+		t.Fatalf("opencode was run without its data folder: %q", log.String())
 	}
 }

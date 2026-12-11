@@ -103,6 +103,12 @@ func collectOpencode(config Config, checkpoints map[string]checkpoint, names res
 	if _, err := exec.LookPath(config.OpencodeCommand[0]); err != nil {
 		return nil, 0
 	}
+	// `opencode db path` creates an empty database when there is none, so a
+	// machine with opencode installed but never used is left alone: without
+	// opencode's data folder there is nothing to count.
+	if !opencodeDataDirExists() {
+		return nil, 0
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), opencodeTimeout)
 	defer cancel()
 	out, err := runOpencode(ctx, config.OpencodeCommand, "db", "path")
@@ -292,4 +298,19 @@ func stripANSI(text string) string {
 		result.WriteByte(text[index])
 	}
 	return result.String()
+}
+
+// opencodeDataDirExists reports whether opencode's data folder
+// ($XDG_DATA_HOME/opencode, else ~/.local/share/opencode) exists.
+func opencodeDataDirExists() bool {
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		base = filepath.Join(home, ".local", "share")
+	}
+	info, err := os.Stat(filepath.Join(base, "opencode"))
+	return err == nil && info.IsDir()
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"blueprint/internal/messagetext"
+	"blueprint/internal/safefile"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -86,7 +87,7 @@ func atomicFile(path string, b []byte, exclusive bool) error {
 		return err
 	}
 	if exclusive {
-		err = os.Link(f.Name(), path)
+		err = safefile.PlaceNew(f.Name(), path)
 	} else {
 		err = os.Rename(f.Name(), path)
 	}

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"blueprint/internal/safefile"
 	bptmux "blueprint/internal/tmux"
 )
 
@@ -568,7 +569,7 @@ func (q *Queue) enqueueLocked(to, from, text string, opts enqueueOptions) (strin
 		} else if !os.IsNotExist(doneErr) {
 			return "", doneErr
 		} else {
-			err = os.Link(tmpName, path)
+			err = safefile.PlaceNew(tmpName, path)
 		}
 		if errors.Is(err, os.ErrExist) {
 			id = fmt.Sprintf("%s-%d", base, suffix)

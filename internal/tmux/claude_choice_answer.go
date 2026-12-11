@@ -60,7 +60,7 @@ func ParseClaudeChoice(pane string) (ClaudeChoice, bool) {
 	if !ok {
 		return ClaudeChoice{}, false
 	}
-	lines := strings.Split(ansiSeq.ReplaceAllString(pane, ""), "\n")
+	lines := choiceLines(pane)
 	last := lastText(lines)
 	cursor := -1
 	for i := last - 1; i >= 0; i-- {
@@ -86,7 +86,7 @@ func ParseClaudeModal(pane string) (ClaudeChoice, bool) {
 	if choice, ok := ParseClaudeChoice(pane); ok {
 		return choice, true
 	}
-	lines := strings.Split(ansiSeq.ReplaceAllString(pane, ""), "\n")
+	lines := choiceLines(pane)
 	last := lastText(lines)
 	if last < 0 {
 		return ClaudeChoice{}, false
@@ -98,7 +98,7 @@ func ParseClaudeModal(pane string) (ClaudeChoice, bool) {
 			continue
 		}
 		seen++
-		if strings.Contains(text, "Enter to ") || strings.Contains(text, "Esc to ") {
+		if lower := strings.ToLower(text); strings.Contains(lower, "enter to ") || strings.Contains(lower, "esc to ") {
 			footer = i
 			break
 		}
@@ -109,7 +109,7 @@ func ParseClaudeModal(pane string) (ClaudeChoice, bool) {
 	cursor := -1
 	for i := footer - 1; i >= 0 && i >= footer-25; i-- {
 		text := strings.TrimSpace(lines[i])
-		if isComposerBorder(text) {
+		if isChoiceRule(text) {
 			break
 		}
 		for _, marker := range []string{"-- INSERT --", "-- NORMAL --", "bypass permissions on", "? for shortcuts"} {
@@ -127,7 +127,7 @@ func ParseClaudeModal(pane string) (ClaudeChoice, bool) {
 	}
 	title := ""
 	for i := cursor - 1; i >= 0 && i >= cursor-40; i-- {
-		if isComposerBorder(strings.TrimSpace(lines[i])) {
+		if isChoiceRule(strings.TrimSpace(lines[i])) {
 			for j := i + 1; j < cursor; j++ {
 				if text := strings.TrimSpace(lines[j]); text != "" {
 					title = text
@@ -200,7 +200,7 @@ func (p ChoicePolicy) Plan(choice ClaudeChoice) ([]string, string, error) {
 		}
 		return nil, "", fmt.Errorf("%w: no option starts with %q", ErrChoiceLeft, answer.Option)
 	}
-	if !p.LeaveUnknown && strings.Contains(choice.Footer, "Esc to close") {
+	if !p.LeaveUnknown && strings.Contains(strings.ToLower(choice.Footer), "esc to close") {
 		return []string{"Escape"}, "closed it with Esc", nil
 	}
 	return nil, "", ErrChoiceLeft
@@ -212,7 +212,21 @@ func (p ChoicePolicy) Plan(choice ClaudeChoice) ([]string, string, error) {
 // the screen it found (Title "" when there was none) and what it did.
 // The caller holds the pane lock.
 func (c *Client) AnswerClaudeChoice(ctx context.Context, session string, policy ChoicePolicy) (ClaudeChoice, string, error) {
-	return c.answerScreen(ctx, session, ParseClaudeChoice, policy.Plan)
+	choice, what, err := c.answerScreen(ctx, session, ParseClaudeChoice, policy.Plan)
+	// One answer can open the next screen: the account selection's "Continue,
+	// and don't ask again" asks "Continue this session as <account>?". Up to
+	// two follow-ups the policy names are answered at once; one it leaves is
+	// for the next sweep (and its alarm).
+	for step := 0; err == nil && what != "" && step < 2; step++ {
+		c.sleep(time.Second)
+		next, nextWhat, nextErr := c.answerScreen(ctx, session, ParseClaudeChoice, policy.Plan)
+		if (next.Title == "" && len(next.Options) == 0) || errors.Is(nextErr, ErrChoiceLeft) {
+			break
+		}
+		what += "; then \"" + next.Title + "\": " + nextWhat
+		err = nextErr
+	}
+	return choice, what, err
 }
 
 // AnswerClaudeModal picks option on the selection Claude Code shows at the

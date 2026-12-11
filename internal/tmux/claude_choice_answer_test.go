@@ -229,3 +229,108 @@ func TestAnswerClaudeModalRefusesAnAmbiguousOption(t *testing.T) {
 		t.Fatalf("err %v keys %v", err, pane.keys)
 	}
 }
+
+// fakeAccountFlow draws Claude Code 2.1.345's account selection (lower-case
+// footer) and, after "Continue, and don't ask again", its confirmation with
+// the cursor on "Go Back"; boxed draws both inside a rounded box.
+type fakeAccountFlow struct {
+	screen int // 0 selection, 1 confirmation, 2 closed
+	cursor int
+	boxed  bool
+	keys   []string
+}
+
+func (f *fakeAccountFlow) draw() string {
+	var title, footer string
+	var options []string
+	switch f.screen {
+	case 0:
+		title, footer = "This session belongs to another account", "enter to confirm · esc to exit"
+		options = []string{"Exit Claude Code", "Change login", "Copy to azra and continue", "Continue, and don't ask again for tuna → azra"}
+	case 1:
+		title, footer = "Continue this session as azra?", "enter to confirm · esc to cancel"
+		options = []string{"Continue", "Go Back"}
+	default:
+		return "────\n❯ \n────\n  bypass permissions on\n"
+	}
+	rows := []string{" " + title, "", " The session was started by tuna.", ""}
+	for i, option := range options {
+		mark := "  "
+		if i == f.cursor {
+			mark = "❯ "
+		}
+		rows = append(rows, fmt.Sprintf(" %s%d. %s", mark, i+1, option))
+	}
+	rows = append(rows, "", " "+footer)
+	var b strings.Builder
+	b.WriteString("● Done.\n\n")
+	if !f.boxed {
+		b.WriteString("──────────────────────────────\n")
+		for _, row := range rows {
+			b.WriteString(row + "\n")
+		}
+		return b.String()
+	}
+	b.WriteString("╭──────────────────────────────────────────────────────╮\n")
+	for _, row := range rows {
+		fmt.Fprintf(&b, "│%-54s│\n", row)
+	}
+	b.WriteString("╰──────────────────────────────────────────────────────╯\n")
+	return b.String()
+}
+
+func (f *fakeAccountFlow) client() *Client {
+	return &Client{Sleep: func(time.Duration) {}, exec: func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "capture-pane":
+			return []byte(f.draw()), nil
+		case "send-keys":
+			key := args[len(args)-1]
+			f.keys = append(f.keys, key)
+			switch key {
+			case "Down":
+				f.cursor++
+			case "Up":
+				f.cursor--
+			case "Enter":
+				if f.screen == 0 && f.cursor == 3 {
+					f.screen, f.cursor = 1, 1
+				} else if f.screen == 1 && f.cursor == 0 {
+					f.screen = 2
+				}
+			}
+		}
+		return nil, nil
+	}}
+}
+
+func TestAnswerClaudeChoiceFollowsTheAccountSelectionToItsConfirmation(t *testing.T) {
+	policy := ChoicePolicy{Answers: append([]ChoiceAnswer{
+		{Title: "This session belongs to another account", Option: "Continue, and don't ask again"},
+		{Title: "Continue this session as", Option: "Continue"},
+	}, DefaultChoiceAnswers...)}
+	for _, boxed := range []bool{false, true} {
+		flow := &fakeAccountFlow{boxed: boxed}
+		if title, ok := ClaudeChoiceScreen(flow.draw()); !ok || title != "This session belongs to another account" {
+			t.Fatalf("boxed=%v: screen not recognized: %q %v\n%s", boxed, title, ok, flow.draw())
+		}
+		choice, what, err := flow.client().AnswerClaudeChoice(context.Background(), "lab", policy)
+		if err != nil || choice.Title != "This session belongs to another account" || flow.screen != 2 {
+			t.Fatalf("boxed=%v: choice %+v what %q err %v screen %d keys %v", boxed, choice, what, err, flow.screen, flow.keys)
+		}
+		if !slices.Equal(flow.keys, []string{"Down", "Down", "Down", "Enter", "Up", "Enter"}) {
+			t.Fatalf("boxed=%v: keys %v", boxed, flow.keys)
+		}
+		if !strings.Contains(what, `then "Continue this session as azra?": picked "Continue"`) {
+			t.Fatalf("boxed=%v: what %q", boxed, what)
+		}
+	}
+}
+
+func TestParseClaudeModalReadsALowerCaseFooter(t *testing.T) {
+	flow := &fakeAccountFlow{screen: 1, cursor: 1, boxed: true}
+	choice, ok := ParseClaudeModal(flow.draw())
+	if !ok || choice.Title != "Continue this session as azra?" || choice.Cursor != 1 || !slices.Equal(choice.Options, []string{"Continue", "Go Back"}) {
+		t.Fatalf("%v %+v", ok, choice)
+	}
+}

@@ -225,7 +225,7 @@ func (s *Service) Run(ctx context.Context) {
 		s.tracked(run, "busy-sanity", interval, func() error { return s.busySanity(run, monitor) })
 	})
 	// The owner server's monitoring scripts are the monitor module's.
-	if monitor {
+	if monitor && s.watchRadarOn() {
 		s.startLoop(ctx, "watch-radar-chain", 3*time.Minute, 30*time.Minute, func(run context.Context, interval time.Duration) {
 			steps := []struct {
 				name string
@@ -245,6 +245,10 @@ func (s *Service) Run(ctx context.Context) {
 				}
 			}
 		})
+	} else if monitor {
+		s.log.Print("watch-radar-chain: off (config watchRadar false or BP_WATCH_RADAR=0); the model radar runs elsewhere")
+	}
+	if monitor {
 		// hermes-usage writes one line an hour into state/hermes-usage.jsonl.
 		//
 		// It exists because half of Hermes' cost is measured by a counter that
@@ -1294,4 +1298,14 @@ func wait(ctx context.Context, duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// watchRadarOn says whether the daemon runs the owner server's radar chain
+// (model_watch.py, reactions.py). On by default; config watchRadar false or
+// BP_WATCH_RADAR=0 turns it off once an external service runs the radar.
+func (s *Service) watchRadarOn() bool {
+	if v := strings.TrimSpace(os.Getenv("BP_WATCH_RADAR")); v != "" {
+		return v != "0" && !strings.EqualFold(v, "false") && !strings.EqualFold(v, "off")
+	}
+	return s.config.WatchRadar == nil || *s.config.WatchRadar
 }

@@ -392,6 +392,15 @@ the start of the screen title and of the option label, case ignored.
 screen to a person. bp moves the cursor one row at a time, checks the
 highlighted label before Enter, and stops if it is not the one it meant.
 
+## Owner radar chain
+
+With the monitor module on, the daemon runs the owner server's radar chain
+(`/srv/monitor/watch/model_watch.py`, then `reactions.py`) every 30 minutes
+(job `watch-radar-chain`). `"watchRadar": false` in the config, or
+`BP_WATCH_RADAR=0` in the daemon's environment (which wins over the config),
+turns it off when another service runs the radar. Both are read when the
+daemon starts, so restart it after changing them.
+
 ## Turning off new Codex sessions
 
 An installation that has moved its agents off Codex can say so once:

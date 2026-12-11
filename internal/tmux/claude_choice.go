@@ -100,13 +100,14 @@ func choiceLines(pane string) []string {
 	return lines
 }
 
-// isChoiceRule is a rule above a choice screen: a composer border, or the
+// isChoiceRule is a rule above a choice screen: a composer border, the
+// eighth-block rule 2.1.345 draws over its account selection ("▔▔▔"), or the
 // top or bottom edge of a box ("╭────╮").
 func isChoiceRule(s string) bool {
 	n := 0
 	for _, r := range s {
 		switch r {
-		case '─', '━':
+		case '─', '━', '▔', '▁':
 			n++
 		case '╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '┏', '┓', '┗', '┛':
 		default:

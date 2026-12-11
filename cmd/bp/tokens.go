@@ -410,9 +410,9 @@ func tokenSummarySources(rows []tokens.SummaryRow) []string {
 
 func renderTokenModelSummary(a *app, result tokens.SummaryResult) {
 	fmt.Fprintln(a.out, "=== MODEL BREAKDOWN ===")
-	fmt.Fprintf(a.out, "%-7s %-24s %6s %8s %7s %8s %9s\n", "SRC", "MODEL", "REQS", "OUT", "IN", "CACHE-W", "CACHE-R")
+	fmt.Fprintf(a.out, "%-8s %-24s %6s %8s %7s %8s %9s\n", "SRC", "MODEL", "REQS", "OUT", "IN", "CACHE-W", "CACHE-R")
 	for _, row := range result.Rows {
-		fmt.Fprintf(a.out, "%-7s %-24s %6d %8s %7s %8s %9s\n",
+		fmt.Fprintf(a.out, "%-8s %-24s %6d %8s %7s %8s %9s\n",
 			row.Src, truncateTokenText(row.Model, 24), row.Requests, tokens.Human(row.Out), tokens.Human(row.In),
 			tokens.Human(row.CacheWrite), tokens.Human(row.CacheRead))
 	}

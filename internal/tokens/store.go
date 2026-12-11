@@ -99,6 +99,12 @@ func Collect(config Config) (CollectStats, error) {
 		}
 	}
 
+	// opencode keeps its usage in a database read through its own CLI; a
+	// missing or failing opencode never fails the collect.
+	opencodeRows, opencodeDBs := collectOpencode(config, checkpoints, names, retentionFloor)
+	stats.Files += opencodeDBs
+	candidates = append(candidates, opencodeRows...)
+
 	seenByDay := map[string]map[string]bool{}
 	newSeenByDay := map[string][]string{}
 	dayCandidates := map[string][]RawRecord{}

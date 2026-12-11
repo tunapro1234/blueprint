@@ -865,8 +865,20 @@ part of this repository.
 | `bp dash [--port N]` | serves the monitor dashboard on loopback (the `ui` module lets the daemon do it); its data comes from `DASH_URL`, by default the maintainer's monitor site |
 | `bp monitor [usage\|cost\|agents\|projects\|services\|radar]` | renders the same monitor views in the terminal, from the same source |
 | `bp usage`, `bp policy status\|override <hours>` | quota helpers for installs that set `usageHistory` and `usageBin` |
-| `bp tokens [--day YYYY-MM-DD \| --since 7d] [--hours \| --prompts] [--agent <name>] [--json]`, `bp tokens collect\|backfill\|gc` | token usage from agent transcripts, main and subagent/workflow split; `backfill` runs the one-time full scan (refused 20:00–23:00 unless `--force`) |
+| `bp tokens [--day YYYY-MM-DD \| --since 7d] [--hours \| --prompts] [--agent <name>] [--json]`, `bp tokens collect\|backfill\|gc` | token usage from agent transcripts (Claude Code, Codex) and the opencode database, main and subagent/workflow split; `backfill` runs the one-time full scan (refused 20:00–23:00 unless `--force`). opencode is read through its own CLI (`opencode db`, source `opencode`) when `opencode` is on `PATH`; see [Token sources](#token-sources) |
 | `bp tokens --fleet [--since 7d] [--per-seat-usd N [--seats M]] [--top N] [--json]` | the same counts aggregated across P2P-connected machines, priced at Claude API-equivalent rates (and, with `--per-seat-usd`, as a percentage of seat cost); each peer must grant `allowTokens` ([p2p.md](p2p.md)) |
 | `bp service` | the daemon's job states |
 | `bp daemon` | the background scheduler: queue dispatch, the API when enabled, and the jobs of enabled modules |
 | `bp messages reindex` | adds older `done/` records to `messages.jsonl` |
+
+### Token sources
+
+`bp tokens collect` (also run by the daemon every five minutes and before a fleet answer) reads three sources incrementally:
+
+| Source (`src`) | Where | Notes |
+|---|---|---|
+| `claude` | `~/.claude/projects/<project>/<session>.jsonl`, plus `subagents/` transcripts | subagent and workflow usage is counted under the owning agent (`kind`) |
+| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | reasoning tokens count as output |
+| `opencode` | the database `opencode db path` names | read with `opencode db --format json`, assistant messages only, numbers and ids only; reasoning tokens count as output; a subagent session (one with a parent) counts as `subagent` usage of the agent whose folder it ran in |
+
+The opencode source is skipped without a message when `opencode` is not on `PATH` or the database does not exist, and with one log line when the command fails or runs past 30 seconds; the other sources are still collected. Only completed messages are counted, each once (the store keeps a creation-time watermark per database).

@@ -108,9 +108,10 @@ activity volume. A peer that is not connected, runs an older version without the
 error rather than dropped. A configured peer that reaches for usage it was not
 granted is recorded in the audit log (`p2p.tokens.denied`).
 
-The answering machine refreshes its token store from its local transcripts before
-it answers, at most once a minute, so a machine that runs only the P2P node (no
-bp daemon, e.g. a phone) still reports current usage.
+The answering machine refreshes its token store from its local transcripts (and
+the opencode database, when opencode is installed) before it answers, at most
+once a minute, so a machine that runs only the P2P node (no bp daemon, e.g. a
+phone) still reports current usage.
 
 For a reachable LAN peer, `addresses: [/ip4/192.168.1.20/tcp/PORT]` under its peer
 entry avoids the rendezvous service. `mdns: true` discovers configured identities

@@ -21,6 +21,9 @@ type checkpoint struct {
 	Size   int64 `json:"size"`
 	Offset int64 `json:"offset"`
 	MTime  int64 `json:"mtime"`
+	// Watermark is the newest message creation time (Unix ms) already read
+	// from a database source (opencode); file sources leave it zero.
+	Watermark int64 `json:"watermark,omitempty"`
 }
 
 type promptRef struct {

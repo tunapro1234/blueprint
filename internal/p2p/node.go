@@ -103,6 +103,7 @@ func (n *Node) lockChannel(key string) func() {
 }
 
 func New(ctx context.Context, root string, cfg Config, q *msgq.Queue) (*Node, error) {
+	quietRepeatedInterfaceErrors(runtime.GOOS)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

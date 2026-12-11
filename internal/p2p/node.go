@@ -59,12 +59,13 @@ type Node struct {
 	// Parents returns the agentbook's agent -> parent map, for tree:<agent>
 	// expose entries; read at each use, so a new agent below the named one
 	// is reachable at once.
-	Parents   func() map[string]string
-	cfgMu     sync.RWMutex
-	limits    *limiter
-	watch     *guard.Watch
-	channelMu sync.Mutex
-	channels  map[string]*channelLock
+	Parents       func() map[string]string
+	ResolveTokens func(int) TokensReport
+	cfgMu         sync.RWMutex
+	limits        *limiter
+	watch         *guard.Watch
+	channelMu     sync.Mutex
+	channels      map[string]*channelLock
 }
 
 // channelLock serializes inbound handling of one (peer, channel) pair; refs
@@ -165,7 +166,7 @@ func New(ctx context.Context, root string, cfg Config, q *msgq.Queue) (*Node, er
 		n.Close()
 		return nil, fmt.Errorf("read saved peer addresses: %w", err)
 	}
-	for _, p := range []protocol.ID{MessageProtocol, StatusProtocol, DiscoveryProtocol, PingProtocol, LookupProtocol} {
+	for _, p := range []protocol.ID{MessageProtocol, StatusProtocol, DiscoveryProtocol, PingProtocol, LookupProtocol, TokensProtocol} {
 		p := p
 		h.SetStreamHandler(p, func(s network.Stream) { n.handle(s, p) })
 	}
@@ -223,6 +224,10 @@ func queueID(id peer.ID, channel string) string {
 func (n *Node) handle(s network.Stream, p protocol.ID) {
 	if p == LookupProtocol {
 		n.handleLookup(s)
+		return
+	}
+	if p == TokensProtocol {
+		n.handleTokens(s)
 		return
 	}
 	defer s.Close()

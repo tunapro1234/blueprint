@@ -37,6 +37,11 @@ type Peer struct {
 	// `bp hop`. It is off by default: connectivity and exposure never grant it,
 	// and an incoming bundle is staged for owner review even when it is on.
 	AllowHop bool `json:"allowHop,omitempty" yaml:"allowHop,omitempty"`
+	// AllowTokens lets this peer read this machine's token-usage summary
+	// (`bp tokens --fleet`): per-agent/model token counts, no prompt text. Off
+	// by default — connectivity and expose never grant it — since it reveals
+	// local agent names and activity volume.
+	AllowTokens bool `json:"allowTokens,omitempty" yaml:"allowTokens,omitempty"`
 }
 
 func ValidName(s string) bool {

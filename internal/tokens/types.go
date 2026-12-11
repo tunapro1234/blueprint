@@ -32,10 +32,15 @@ type Config struct {
 	// database. Empty disables the opencode source; DefaultConfig sets
 	// {"opencode"}, and a missing binary is skipped silently.
 	OpencodeCommand []string
-	Now             func() time.Time
-	BudgetBytes     int64
-	HardLimitBytes  int64
-	Log             io.Writer
+	// SqliteCommand runs the sqlite3 CLI (argv prefix), which reads the
+	// opencode database directly and read-only when it is on PATH; some
+	// opencode builds do not run queries themselves. Empty means opencode
+	// alone; DefaultConfig sets {"sqlite3"}.
+	SqliteCommand  []string
+	Now            func() time.Time
+	BudgetBytes    int64
+	HardLimitBytes int64
+	Log            io.Writer
 }
 
 func DefaultConfig(stateDir string, agentbooks []string) Config {
@@ -43,6 +48,7 @@ func DefaultConfig(stateDir string, agentbooks []string) Config {
 		StoreDir:        filepath.Join(stateDir, "tokens"),
 		Agentbooks:      append([]string(nil), agentbooks...),
 		OpencodeCommand: []string{"opencode"},
+		SqliteCommand:   []string{"sqlite3"},
 		Now:             time.Now,
 		BudgetBytes:     defaultBudget,
 		HardLimitBytes:  defaultHardLimit,

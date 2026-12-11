@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -425,5 +427,69 @@ func TestOpencodeIsNotRunWithoutItsDataFolder(t *testing.T) {
 	}
 	if log.Len() != 0 {
 		t.Fatalf("opencode was run without its data folder: %q", log.String())
+	}
+}
+
+// Some opencode builds (seen on a phone) do not run `opencode db <query>`;
+// with sqlite3 on PATH bp reads opencode's own database file directly and
+// read-only, and needs no working opencode at all.
+func TestOpencodeDatabaseIsReadWithSqlite3(t *testing.T) {
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 is not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	dataDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	created := now.Add(-time.Hour).UnixMilli()
+	message := func(tokensIn, tokensOut int, completed bool) string {
+		data := map[string]any{"role": "assistant", "modelID": "test-model", "providerID": "test-provider",
+			"tokens": map[string]any{"input": tokensIn, "output": tokensOut, "reasoning": 0, "cache": map[string]any{"write": 1, "read": 2}},
+			"time":   map[string]any{"created": created}}
+		if completed {
+			data["time"].(map[string]any)["completed"] = created + 2000
+		}
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(encoded), "'", "''")
+	}
+	db := filepath.Join(dataDir, "opencode.db")
+	setup := strings.Join([]string{
+		"CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL);",
+		"CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, data text NOT NULL);",
+		"INSERT INTO session VALUES ('ses_main', NULL, '/work/alpha');",
+		fmt.Sprintf("INSERT INTO message VALUES ('msg_a', 'ses_main', %d, '%s');", created, message(100, 20, true)),
+		fmt.Sprintf("INSERT INTO message VALUES ('msg_b', 'ses_main', %d, '%s');", created+1, message(5, 5, false)),
+		fmt.Sprintf("INSERT INTO message VALUES ('msg_u', 'ses_main', %d, '{\"role\":\"user\"}');", created+2),
+	}, "\n")
+	if out, err := exec.Command(sqlite, db, setup).CombinedOutput(); err != nil {
+		t.Fatalf("build test database: %v: %s", err, out)
+	}
+	var log bytes.Buffer
+	config := testConfig(t, now)
+	config.Log = &log
+	// An opencode that cannot run anything: the database is read without it.
+	config.OpencodeCommand = []string{filepath.Join(t.TempDir(), "no-opencode")}
+	config.SqliteCommand = []string{sqlite}
+	stats, err := Collect(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Added != 1 {
+		t.Fatalf("collect stats = %+v, log %q; want the one completed assistant message", stats, log.String())
+	}
+	again, err := Collect(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Added != 0 {
+		t.Fatalf("second collect added %d, want 0", again.Added)
 	}
 }

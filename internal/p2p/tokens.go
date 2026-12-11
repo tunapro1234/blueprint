@@ -89,7 +89,7 @@ func (n *Node) fleetTokens(ctx context.Context, since int) FleetTokensReport {
 		id    peer.ID
 	}
 	var peers []connected
-	for alias, cfg := range n.Config.Peers {
+	for alias, cfg := range n.cfg().Peers {
 		id, err := peer.Decode(cfg.ID)
 		if err == nil && len(n.Host.Network().ConnsToPeer(id)) > 0 {
 			peers = append(peers, connected{alias, id})

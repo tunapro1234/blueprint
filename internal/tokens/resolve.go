@@ -170,6 +170,12 @@ func (r resolver) normalizeRawAgent(row RawRecord) RawRecord {
 	switch {
 	case row.Src == "claude" && strings.HasPrefix(row.Agent, "-"):
 		row.Agent, row.Owner = r.claudeAgent(filepath.Join("/stored", row.Agent, "session.jsonl"), "")
+	case row.Src == "opencode" && strings.HasPrefix(row.Agent, "/"):
+		agent, owner := r.codexAgent(row.Agent)
+		if row.isSub() && owner == "" {
+			owner = agent
+		}
+		row.Agent, row.Owner = agent, owner
 	case row.Src == "codex" && strings.HasPrefix(row.Agent, "/"):
 		agent, owner := r.codexAgent(row.Agent)
 		row.Agent = agent

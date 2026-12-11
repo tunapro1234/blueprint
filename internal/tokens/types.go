@@ -28,6 +28,10 @@ type Config struct {
 	ClaudeUserRoots []string
 	CodexRoot       string
 	Agentbooks      []string
+	// OpencodeCommand runs the opencode CLI (argv prefix) to read its usage
+	// database. Empty disables the opencode source; DefaultConfig sets
+	// {"opencode"}, and a missing binary is skipped silently.
+	OpencodeCommand []string
 	Now             func() time.Time
 	BudgetBytes     int64
 	HardLimitBytes  int64
@@ -36,12 +40,13 @@ type Config struct {
 
 func DefaultConfig(stateDir string, agentbooks []string) Config {
 	config := Config{
-		StoreDir:       filepath.Join(stateDir, "tokens"),
-		Agentbooks:     append([]string(nil), agentbooks...),
-		Now:            time.Now,
-		BudgetBytes:    defaultBudget,
-		HardLimitBytes: defaultHardLimit,
-		Log:            os.Stderr,
+		StoreDir:        filepath.Join(stateDir, "tokens"),
+		Agentbooks:      append([]string(nil), agentbooks...),
+		OpencodeCommand: []string{"opencode"},
+		Now:             time.Now,
+		BudgetBytes:     defaultBudget,
+		HardLimitBytes:  defaultHardLimit,
+		Log:             os.Stderr,
 	}
 	// An unknown home leaves the native roots empty, never relative.
 	if home, err := userhome.Dir(); err == nil {

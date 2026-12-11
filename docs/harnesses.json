@@ -497,7 +497,7 @@
         "submit": "Enter",
         "dialogs": "permission prompts"
       },
-      "usage": "opencode stats; step-finish parts carry tokens",
+      "usage": "opencode stats; step-finish parts carry tokens; assistant message data carries tokens (input, output, reasoning, cache.read/write) and modelID/providerID, read by bp tokens collect through opencode db --format json",
       "instructions": "AGENTS.md (/init creates it)",
       "terms": "open source; provider terms apply",
       "delivery": [

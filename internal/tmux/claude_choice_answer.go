@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,13 +61,7 @@ func ParseClaudeChoice(pane string) (ClaudeChoice, bool) {
 		return ClaudeChoice{}, false
 	}
 	lines := strings.Split(ansiSeq.ReplaceAllString(pane, ""), "\n")
-	last := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.TrimSpace(lines[i]) != "" {
-			last = i
-			break
-		}
-	}
+	last := lastText(lines)
 	cursor := -1
 	for i := last - 1; i >= 0; i-- {
 		if strings.HasPrefix(strings.TrimSpace(lines[i]), "❯") {
@@ -77,6 +72,86 @@ func ParseClaudeChoice(pane string) (ClaudeChoice, bool) {
 	if cursor < 0 {
 		return ClaudeChoice{}, false
 	}
+	return choiceBody(lines, cursor, last, title, strings.TrimSpace(lines[last])), true
+}
+
+// ParseClaudeModal reads any Claude Code selection drawn at the bottom of the
+// pane, not only the screens ClaudeChoiceScreen knows: an option cursor "❯"
+// within the last rows, a footer naming Enter or Esc among the last three
+// text rows, and no composer between them. The title is the first text row
+// under the nearest rule above the cursor ("" when there is none). Used where
+// an answer is named explicitly (bp answer, a configured title); it is too
+// loose to justify an Esc on its own.
+func ParseClaudeModal(pane string) (ClaudeChoice, bool) {
+	if choice, ok := ParseClaudeChoice(pane); ok {
+		return choice, true
+	}
+	lines := strings.Split(ansiSeq.ReplaceAllString(pane, ""), "\n")
+	last := lastText(lines)
+	if last < 0 {
+		return ClaudeChoice{}, false
+	}
+	footer := -1
+	for i, seen := last, 0; i >= 0 && seen < 3; i-- {
+		text := strings.TrimSpace(lines[i])
+		if text == "" {
+			continue
+		}
+		seen++
+		if strings.Contains(text, "Enter to ") || strings.Contains(text, "Esc to ") {
+			footer = i
+			break
+		}
+	}
+	if footer < 0 {
+		return ClaudeChoice{}, false
+	}
+	cursor := -1
+	for i := footer - 1; i >= 0 && i >= footer-25; i-- {
+		text := strings.TrimSpace(lines[i])
+		if isComposerBorder(text) {
+			break
+		}
+		for _, marker := range []string{"-- INSERT --", "-- NORMAL --", "bypass permissions on", "? for shortcuts"} {
+			if strings.Contains(text, marker) {
+				return ClaudeChoice{}, false
+			}
+		}
+		if strings.HasPrefix(text, "❯") {
+			cursor = i
+			break
+		}
+	}
+	if cursor < 0 || strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[cursor]), "❯")) == "" {
+		return ClaudeChoice{}, false
+	}
+	title := ""
+	for i := cursor - 1; i >= 0 && i >= cursor-40; i-- {
+		if isComposerBorder(strings.TrimSpace(lines[i])) {
+			for j := i + 1; j < cursor; j++ {
+				if text := strings.TrimSpace(lines[j]); text != "" {
+					title = text
+					break
+				}
+			}
+			break
+		}
+	}
+	return choiceBody(lines, cursor, footer, title, strings.TrimSpace(lines[footer])), true
+}
+
+func lastText(lines []string) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+// choiceBody collects the option rows around the cursor row: the rows whose
+// text starts in the highlighted label's column, up to the footer.
+func choiceBody(lines []string, cursor, footer int, title, footerText string) ClaudeChoice {
 	mark := strings.Index(lines[cursor], "❯")
 	after := lines[cursor][mark+len("❯"):]
 	column := utf8.RuneCountInString(lines[cursor][:mark]) + 1 + utf8.RuneCountInString(after) - utf8.RuneCountInString(strings.TrimLeft(after, " "))
@@ -87,7 +162,7 @@ func ParseClaudeChoice(pane string) (ClaudeChoice, bool) {
 		}
 		return choiceNumber.ReplaceAllString(strings.TrimSpace(text), ""), true
 	}
-	choice := ClaudeChoice{Title: title, Footer: strings.TrimSpace(lines[last])}
+	choice := ClaudeChoice{Title: title, Footer: footerText}
 	var above []string
 	for i := cursor - 1; i >= 0; i-- {
 		label, ok := option(lines[i])
@@ -99,14 +174,14 @@ func ParseClaudeChoice(pane string) (ClaudeChoice, bool) {
 	choice.Options = append(choice.Options, above...)
 	choice.Cursor = len(above)
 	choice.Options = append(choice.Options, choiceNumber.ReplaceAllString(strings.TrimSpace(after), ""))
-	for i := cursor + 1; i < last; i++ {
+	for i := cursor + 1; i < footer; i++ {
 		label, ok := option(lines[i])
 		if !ok {
 			break
 		}
 		choice.Options = append(choice.Options, label)
 	}
-	return choice, true
+	return choice
 }
 
 // Plan returns the keys that answer choice under the policy and a short
@@ -121,14 +196,7 @@ func (p ChoicePolicy) Plan(choice ClaudeChoice) ([]string, string, error) {
 			if !strings.HasPrefix(strings.ToLower(label), strings.ToLower(answer.Option)) {
 				continue
 			}
-			var keys []string
-			for step := choice.Cursor; step < i; step++ {
-				keys = append(keys, "Down")
-			}
-			for step := choice.Cursor; step > i; step-- {
-				keys = append(keys, "Up")
-			}
-			return append(keys, "Enter"), "picked \"" + label + "\"", nil
+			return choiceKeys(choice.Cursor, i), "picked \"" + label + "\"", nil
 		}
 		return nil, "", fmt.Errorf("%w: no option starts with %q", ErrChoiceLeft, answer.Option)
 	}
@@ -144,15 +212,89 @@ func (p ChoicePolicy) Plan(choice ClaudeChoice) ([]string, string, error) {
 // the screen it found (Title "" when there was none) and what it did.
 // The caller holds the pane lock.
 func (c *Client) AnswerClaudeChoice(ctx context.Context, session string, policy ChoicePolicy) (ClaudeChoice, string, error) {
+	return c.answerScreen(ctx, session, ParseClaudeChoice, policy.Plan)
+}
+
+// AnswerClaudeModal picks option on the selection Claude Code shows at the
+// bottom of session (see ParseClaudeModal): an option number ("2"), a label
+// equal to the option, or the start of exactly one label, case ignored. It
+// checks the highlighted row before Enter and that the selection is gone
+// afterwards, like AnswerClaudeChoice. With no selection showing it returns
+// an empty ClaudeChoice and no error.
+func (c *Client) AnswerClaudeModal(ctx context.Context, session, option string) (ClaudeChoice, string, error) {
+	return c.answerScreen(ctx, session, ParseClaudeModal, func(choice ClaudeChoice) ([]string, string, error) {
+		index, err := PickChoiceOption(choice, option)
+		if err != nil {
+			return nil, "", err
+		}
+		return choiceKeys(choice.Cursor, index), "picked \"" + choice.Options[index] + "\"", nil
+	})
+}
+
+// PickChoiceOption finds the option the caller named: its number, its label,
+// or the start of exactly one label, case ignored.
+func PickChoiceOption(choice ClaudeChoice, option string) (int, error) {
+	want := strings.ToLower(strings.TrimSpace(option))
+	if want == "" {
+		return 0, errors.New("name an option")
+	}
+	if n, err := strconv.Atoi(want); err == nil {
+		if n < 1 || n > len(choice.Options) {
+			return 0, fmt.Errorf("there is no option %d (options: %s)", n, listOptions(choice))
+		}
+		return n - 1, nil
+	}
+	var matches []int
+	for i, label := range choice.Options {
+		lower := strings.ToLower(label)
+		if lower == want {
+			return i, nil
+		}
+		if strings.HasPrefix(lower, want) {
+			matches = append(matches, i)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return 0, fmt.Errorf("no option starts with %q (options: %s)", option, listOptions(choice))
+	}
+	return 0, fmt.Errorf("%q starts more than one option; name it by number (options: %s)", option, listOptions(choice))
+}
+
+func listOptions(choice ClaudeChoice) string {
+	parts := make([]string, len(choice.Options))
+	for i, label := range choice.Options {
+		parts[i] = fmt.Sprintf("%d. %s", i+1, label)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func choiceKeys(from, to int) []string {
+	var keys []string
+	for step := from; step < to; step++ {
+		keys = append(keys, "Down")
+	}
+	for step := from; step > to; step-- {
+		keys = append(keys, "Up")
+	}
+	return append(keys, "Enter")
+}
+
+// answerScreen reads the screen with parse, sends the keys plan returns and
+// confirms the result: before Enter the highlighted option must be the one
+// planned, and afterwards that screen (same title and options) must be gone.
+func (c *Client) answerScreen(ctx context.Context, session string, parse func(string) (ClaudeChoice, bool), plan func(ClaudeChoice) ([]string, string, error)) (ClaudeChoice, string, error) {
 	pane, err := c.Capture(ctx, session)
 	if err != nil {
 		return ClaudeChoice{}, "", err
 	}
-	choice, ok := ParseClaudeChoice(pane)
+	choice, ok := parse(pane)
 	if !ok {
 		return ClaudeChoice{}, "", nil
 	}
-	keys, what, err := policy.Plan(choice)
+	keys, what, err := plan(choice)
 	if err != nil {
 		return choice, "", err
 	}
@@ -160,14 +302,17 @@ func (c *Client) AnswerClaudeChoice(ctx context.Context, session string, policy 
 	if keys[len(keys)-1] == "Enter" {
 		target = strings.TrimSuffix(strings.TrimPrefix(what, "picked \""), "\"")
 	}
+	same := func(now ClaudeChoice) bool {
+		return now.Title == choice.Title && strings.Join(now.Options, "\n") == strings.Join(choice.Options, "\n")
+	}
 	for i, key := range keys {
 		if key == "Enter" {
 			pane, err := c.Capture(ctx, session)
 			if err != nil {
 				return choice, "", err
 			}
-			now, ok := ParseClaudeChoice(pane)
-			if !ok || now.Title != choice.Title || now.Cursor >= len(now.Options) || now.Options[now.Cursor] != target {
+			now, ok := parse(pane)
+			if !ok || !same(now) || now.Cursor >= len(now.Options) || now.Options[now.Cursor] != target {
 				return choice, "", fmt.Errorf("the highlighted option is not %q before Enter; bp stopped without confirming", target)
 			}
 		}
@@ -184,7 +329,7 @@ func (c *Client) AnswerClaudeChoice(ctx context.Context, session string, policy 
 		if err != nil {
 			return choice, what, err
 		}
-		if now, ok := ParseClaudeChoice(pane); !ok || now.Title != choice.Title {
+		if now, ok := parse(pane); !ok || !same(now) {
 			return choice, what, nil
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -345,6 +346,7 @@ func (a *app) resolvePeerLookup(query string) p2p.LookupResponse {
 func (a *app) resolveFleetTokens(since int) p2p.TokensReport {
 	report := p2p.TokensReport{SinceDays: since, Rows: []p2p.TokensRow{}}
 	config := tokens.DefaultConfig(a.config.StateDir, a.config.TokenAgentbooks)
+	refreshFleetTokens(config)
 	now := time.Now().In(time.FixedZone("Europe/Istanbul", 3*60*60))
 	rows, err := tokens.FleetSummary(config.StoreDir, tokens.LastDaysRange(now, since))
 	if err != nil {
@@ -362,6 +364,29 @@ func (a *app) resolveFleetTokens(since int) p2p.TokensReport {
 		})
 	}
 	return report
+}
+
+// fleetCollectEvery is the shortest gap between two store refreshes made for
+// peer queries.
+const fleetCollectEvery = time.Minute
+
+var fleetCollect struct {
+	sync.Mutex
+	last time.Time
+}
+
+// refreshFleetTokens brings the token store up to date before a peer query
+// is answered, at most once a minute. A machine without a bp daemon (a phone
+// running only the P2P node) has nothing else that collects, so its answer
+// would otherwise stay empty. A failed collect still serves the store as is.
+func refreshFleetTokens(config tokens.Config) {
+	fleetCollect.Lock()
+	defer fleetCollect.Unlock()
+	if time.Since(fleetCollect.last) < fleetCollectEvery {
+		return
+	}
+	fleetCollect.last = time.Now()
+	_, _ = tokens.Collect(config)
 }
 
 func formatP2PLookupTip(query string, result p2p.LookupPeerResult) string {

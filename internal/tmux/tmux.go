@@ -1362,6 +1362,10 @@ func (c *Client) requireAgentPane(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
+	return c.requireAgentCommand(ctx, session, cmd)
+}
+
+func (c *Client) requireAgentCommand(ctx context.Context, session, cmd string) error {
 	if IsAgentCommand(cmd) {
 		return nil
 	}
@@ -1378,6 +1382,11 @@ func (c *Client) requireAgentPane(ctx context.Context, session string) error {
 		}
 		if !AgyReady(pane) {
 			return ErrDialog
+		}
+		// A previous paste and a user's draft can look identical. Never
+		// run generic stuck-paste recovery against an Antigravity editor.
+		if Typing(pane) {
+			return ErrTyping
 		}
 		return nil
 	}
@@ -2195,7 +2204,14 @@ func (c *Client) send(ctx context.Context, session, message string, pending []st
 	// receive the message text at its shell prompt. Send is the single delivery
 	// chokepoint, so checking here covers every path (deliver->Send,
 	// msgq.Dispatch->Send). The check targets the exact pane keystrokes go to.
-	if err := c.requireAgentPane(ctx, session); err != nil {
+	cmd, err := c.PaneCommand(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	if cmd == "agy" {
+		return nil, c.sendAgy(ctx, session, message)
+	}
+	if err := c.requireAgentCommand(ctx, session, cmd); err != nil {
 		return nil, err
 	}
 	target := "=" + session + ":"

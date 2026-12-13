@@ -1,6 +1,8 @@
 package book
 
 import (
+	"strings"
+
 	"blueprint/internal/cache"
 	bptmux "blueprint/internal/tmux"
 )
@@ -40,7 +42,7 @@ func agyRuntime(agent Agent, p bptmux.PaneProcess, pane string, a *cache.Activit
 		a.Reason = "waiting for Antigravity conversation"
 		return s
 	}
-	if agent.Launch != nil && (!agent.Launch.Agy || (agent.Launch.ResumeID != "" && agent.Launch.ResumeID != o.SessionID)) {
+	if o.Phase == "mismatch" || (agent.Launch != nil && (!agent.Launch.Agy || (agent.Launch.ResumeID != "" && !strings.EqualFold(agent.Launch.ResumeID, o.SessionID)))) {
 		a.Reason = "Antigravity conversation differs from launch"
 		return s
 	}
@@ -55,6 +57,10 @@ func agyRuntime(agent Agent, p bptmux.PaneProcess, pane string, a *cache.Activit
 	case "idle":
 		if !bptmux.AgyReady(pane) {
 			a.Reason = "Antigravity composer unavailable"
+			return s
+		}
+		if bptmux.Typing(pane) {
+			a.State, a.Reason = "blocked", "Antigravity composer contains unsent input"
 			return s
 		}
 		a.State = "idle"

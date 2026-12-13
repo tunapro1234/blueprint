@@ -131,6 +131,9 @@ choose Antigravity as a local coordinator. `bp api config agy` prints MCP setup.
 * Delivery needs an observed conversation and a recognized editor. Login,
   confirmation screens, pending input, drafts and busy turns hold the queue.
   With `--no-prompt`, enter the first message yourself to create the conversation.
+  Switching conversations inside agy pauses delivery until you return to the
+  original conversation. bp sends Enter once and leaves an ambiguous paste
+  untouched. Check the receipt with `bp qstat <channel>` before taking action.
   Delivery verification uses the terminal. Aggregate token accounting and
   transcript import are unavailable for agy.
 

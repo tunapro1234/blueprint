@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,10 +38,15 @@ func TestAgyRuntime(t *testing.T) {
 	if v.Runtime != "agy" || v.Model != "model" || v.Activity.ThreadID != id || v.Activity.DeliveryBlocked || runtimeBlockReason("test", Fleet{}, v, false) != "" {
 		t.Fatal(v.Activity)
 	}
-	for _, v := range []cache.State{observe(999, pane), observe(l.PID, "Select login method:"), observe(l.PID, "unknown screen")} {
+	for _, v := range []cache.State{observe(999, pane), observe(l.PID, strings.Replace(pane, "> ", "> draft", 1)), observe(l.PID, "Select login method:"), observe(l.PID, "unknown screen")} {
 		if !v.Activity.DeliveryBlocked || runtimeBlockReason("test", Fleet{}, v, true) == "" {
 			t.Fatal(v.Activity)
 		}
+	}
+	o.Phase = "mismatch"
+	save()
+	if v := observe(l.PID, pane); v.Activity.ThreadID != "" || runtimeBlockReason("test", Fleet{}, v, true) == "" {
+		t.Fatal("changed conversation accepted")
 	}
 	o.Phase = "working"
 	save()

@@ -828,6 +828,18 @@ func ComposerBlockReason(pane string, texts []string) string {
 // over somebody's half-written line. Callers that force ask this one instead and
 // keep every composer refusal intact.
 func ComposerContentBlockReason(pane string, texts []string) string {
+	if phase := agyPhase(pane); phase != "" {
+		if phase == "working" {
+			return BlockedByBusyPane
+		}
+		if !AgyReady(pane) {
+			return BlockedByDialog
+		}
+		if Typing(pane) {
+			return BlockedByForeignText
+		}
+		return ""
+	}
 	// Asked before the composer, because this state has an EMPTY composer: a
 	// Hermes permission prompt would otherwise fall straight through as "idle"
 	// and take a paste onto its selection list (measured 2026-08-23, see

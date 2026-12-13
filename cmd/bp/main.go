@@ -1691,6 +1691,9 @@ func (a *app) open(args []string) error {
 			return err
 		}
 	}
+	if opts.Agy {
+		opts.ResumeID = strings.ToLower(opts.ResumeID)
+	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}

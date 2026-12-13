@@ -554,6 +554,17 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 		}
 		reg.Launch = launch
 	}
+	if local != nil && local.Harness == "agy" {
+		launch := reg.Launch
+		if managed {
+			launch = fleet.Agents[name].Launch
+		}
+		if launch != nil && launch.Agy && launch.ResumeID != "" {
+			if _, err := pinAgyConversation(local.Path, launch.ResumeID); err != nil {
+				return err
+			}
+		}
+	}
 	if err := book.SetStatus(a.config.Agentbooks, name, "open", cwd, reg); err != nil {
 		return err
 	}

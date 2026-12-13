@@ -65,7 +65,7 @@ func nativeLaunch(harness string, args []string) *bptmux.OpenOptions {
 				value = args[i]
 			}
 			if name != "-i" && name != "--prompt-interactive" && launchThreadID.MatchString(value) {
-				opts.ResumeID = value
+				opts.ResumeID = strings.ToLower(value)
 			}
 		case harness == "claude" && (name == "--resume" || name == "-r"):
 			if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {

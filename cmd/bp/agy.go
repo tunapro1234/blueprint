@@ -93,3 +93,68 @@ func recordedSessionArgs(args []string) []string {
 	}
 	return native
 }
+
+// A status callback may follow /new or an in-UI conversation switch. The
+// first conversation of this launch stays the owner of its queue. O_EXCL
+// keeps concurrent callbacks from replacing a prior pin. Never pick a
+// conversation by cwd, title, or modification time.
+func pinAgyConversation(path, id string) (string, error) {
+	pin := filepath.Join(filepath.Dir(path), "agy-conversation")
+	if id != "" {
+		if !launchThreadID.MatchString(id) {
+			return "", fmt.Errorf("invalid Antigravity conversation ID")
+		}
+		f, err := os.OpenFile(pin, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			_, writeErr := f.WriteString(strings.ToLower(id))
+			closeErr := f.Close()
+			if writeErr != nil {
+				return "", writeErr
+			}
+			if closeErr != nil {
+				return "", closeErr
+			}
+			return strings.ToLower(id), nil
+		}
+		if !os.IsExist(err) {
+			return "", err
+		}
+	}
+	b, err := os.ReadFile(pin)
+	if id == "" && os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !launchThreadID.Match(b) {
+		return "", fmt.Errorf("incomplete Antigravity conversation pin")
+	}
+	return string(b), nil
+}
+
+func recordAgyStatus(path string, data []byte) (string, error) {
+	o, err := agyObservation(data)
+	if err != nil {
+		return "blocked", err
+	}
+	pinned, err := pinAgyConversation(path, o.SessionID)
+	if err != nil {
+		return "blocked", err
+	}
+	if pinned == "" || pinned != o.SessionID {
+		// Keep the original ID for revival, without attributing a different
+		// conversation's usage or activity to it.
+		o = cache.LocalObservation{SessionID: pinned, CWD: o.CWD, ObservedAt: o.ObservedAt, Phase: "blocked"}
+		if pinned != "" {
+			o.Phase = "mismatch"
+		}
+	}
+	if err := writeObservation(path, o); err != nil {
+		return "blocked", err
+	}
+	if o.Phase == "mismatch" {
+		return "blocked", nil
+	}
+	return o.Phase, nil
+}

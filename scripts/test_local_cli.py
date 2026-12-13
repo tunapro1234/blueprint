@@ -61,7 +61,8 @@ func main() {
   for i,arg:=range os.Args {if arg==selector {tail:=append([]string{},os.Args[i+1:]...);os.Args=append(append(os.Args[:i+1],thread),tail...);break}}
  }
  if msg:=os.Getenv("BP_FAKE_START_ERROR");msg!="" {fmt.Print(msg+"\r\n");os.Exit(17)}
- if observer:=os.Getenv("BP_FAKE_OBSERVER"); observer!="" {
+ agy:=filepath.Base(os.Args[0])=="agy"
+ if observer:=os.Getenv("BP_FAKE_OBSERVER"); observer!="" && !agy {
   c:=exec.Command("python3",append([]string{observer,filepath.Base(os.Args[0])},os.Args[1:]...)...); c.Stderr=os.Stderr
   out,e:=c.Output();if e!=nil{panic(e)}
   if path:=strings.TrimSpace(string(out));path!="" {
@@ -87,6 +88,7 @@ pasteCount:=0
 input:=make(chan byte)
  go func(){ b:=make([]byte,1); for { if _,e:=os.Stdin.Read(b); e!=nil{return}; input<-b[0] } }()
  tick:=time.NewTicker(50*time.Millisecond); defer tick.Stop()
+ agyLine,agyState:="",""
  text,last,previous,title:="","FAKE_READY","",""
  if os.Getenv("BP_FAKE_PASTE_REPAIR_TEST")=="1" {last="FAKE_READY\nprevious transcript fixture"}
  for {
@@ -94,7 +96,17 @@ input:=make(chan byte)
   frame:=strings.ReplaceAll(last,"\n","\r\n")+"\r\n\r\n"
   if busy { if filepath.Base(os.Args[0])=="claude" {frame+="✻ Working… (1m 11s · esc to interrupt)\r\n"} else {frame+="◦ Working (1m 11s • esc to interrupt)\r\n"} }
   prompt:=text; if prompt=="" {prompt="Ask Codex to do anything"}
-  if filepath.Base(os.Args[0])=="claude" {
+  if agy {
+   state:="idle";if busy {state="working"}
+   if _,e:=os.Stat(filepath.Join(os.Getenv("HOME"),"foreign"));e==nil{state="foreign"}
+   if state!=agyState {
+    cmd:=exec.Command("python3",append([]string{os.Getenv("BP_FAKE_OBSERVER"),"agy",state},os.Args[1:]...)...)
+    cmd.Stderr=os.Stderr
+    output,e:=cmd.Output();if e!=nil{panic(e)}
+    agyLine,agyState=strings.TrimSpace(string(output)),state
+   }
+   frame+="────────────────────────────────────────\r\n> "+strings.ReplaceAll(text,"\n","\r\n")+"\r\n────────────────────────────────────────\r\n? for shortcuts\r\n"+agyLine
+  } else if filepath.Base(os.Args[0])=="claude" {
    frame+="────────────────────────────────────────\r\n❯ "+strings.ReplaceAll(text,"\n","\r\n")+"\r\n────────────────────────────────────────\r\n  -- "+strings.ToUpper(mode)+" -- ⏵⏵ bypass permissions on"
   } else {
    frame+="› "+strings.ReplaceAll(prompt,"\n","\r\n")+"\r\n  gpt-6-astra high \x1b[2m· \x1b[0m/work     Vim: "+mode
@@ -174,6 +186,16 @@ OBSERVER = r"""import datetime, json, os, re, subprocess, sys, tomllib, uuid
 from pathlib import Path
 cli = sys.argv[1]
 args = sys.argv[2:]
+if cli == "agy":
+ state = args.pop(0)
+ settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+ thread = args[args.index("--conversation") + 1] if "--conversation" in args else "12345678-1234-1234-1234-123456789abc"
+ if state == "foreign":
+  thread, state = "22345678-1234-1234-1234-123456789abc", "idle"
+ payload = dict(product="antigravity", conversation_id=thread, agent_state=state,
+                cwd=str(Path.cwd()), model=dict(id="test-model", effort="high"))
+ subprocess.run(settings["statusLine"]["command"], shell=True, input=json.dumps(payload), text=True, check=True)
+ sys.exit(0)
 if cli == "codex":
  settings = {}
 else:
@@ -742,6 +764,90 @@ class LocalCLITest(unittest.TestCase):
                 self.wait_closed(name)
                 self.assertFalse(list((self.root / ".claude/projects").glob("**/*.jsonl")))
                 self.assertFalse(list((self.root / ".codex/sessions").glob("**/*.jsonl")))
+
+    def agy_fixture(self):
+        shutil.copyfile(self.fake_tui, self.bin / "agy")
+        (self.bin / "agy").chmod(0o755)
+        self.env.update(BP_FAKE_RECEIVED=str(self.root / "messages"),
+                        BP_FAKE_NATIVE_ARGS=str(self.root / "args"),
+                        BP_FAKE_BUSY=str(self.root / "busy"), BP_FAKE_VIM="insert")
+
+    def agy_bp(self, *args):
+        return subprocess.check_output([self.binary, *args], cwd=self.root, env=self.env,
+                                       text=True, stderr=subprocess.STDOUT, timeout=20)
+
+    def wait_agy(self, condition, timeout=18):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if condition():
+                return
+            time.sleep(.15)
+        self.fail(self.agy_bp("status") + self.agy_bp("q"))
+
+    def test_agy_queue_and_revival(self):
+        self.agy_fixture()
+        self.agy_bp("onboard", "--cli", "agy", "--prepare")
+        busy = self.root / "busy"
+        foreign = self.root / "foreign"
+        busy.touch()
+        self.agy_bp("open", "lab-agy", str(self.root), "--agy", "--", "--sandbox")
+        def state():
+            rows = json.loads(self.agy_bp("status", "--json"))["agents"]
+            return next(row["activity"] for row in rows if row["name"] == "lab-agy")
+        self.wait_agy(lambda: state()["state"] == "working")
+        self.assertIn("--prompt-interactive", json.loads((self.root / "args").read_text()))
+        messages = ["deneme-0", "deneme-1", "deneme-2", "deneme-3"]
+        clients = [subprocess.Popen([self.binary, "msg", "lab-agy", msg], env=self.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for msg in messages]
+        channels = []
+        for client in clients:
+            output = client.communicate(timeout=15)[0]
+            self.assertIn("RESULT=queued", output)
+            channels.append(re.search(r"CHANNEL=(q[0-9]+)", output).group(1))
+        self.assertEqual(len(set(channels)), len(messages))
+        foreign.touch()
+        busy.unlink()
+        self.wait_agy(lambda: "differs" in state().get("reason", ""))
+        time.sleep(1.2)
+        received = self.root / "messages"
+        self.assertFalse(received.exists())
+        foreign.unlink()
+        self.wait_agy(lambda: received.exists() and len(received.read_text().splitlines()) >= len(messages))
+        def delivered():
+            return all(is_verified_delivery(json.loads(self.agy_bp("qstat", q, "--json")).get("status", ""))
+                       for q in channels)
+        self.wait_agy(delivered)
+        self.assertCountEqual([json.loads(line).rsplit(" ", 1)[-1] for line in received.read_text().splitlines()], messages)
+        self.agy_bp("close", "lab-agy")
+        self.agy_bp("open", "lab-agy", str(self.root), "--resume")
+        args = json.loads((self.root / "args").read_text())
+        self.assertIn("--sandbox", args)
+        self.assertNotIn("--prompt-interactive", args)
+        self.assertEqual(args[args.index("--conversation")+1], "12345678-1234-1234-1234-123456789abc")
+        self.wait_agy(lambda: state()["state"] == "idle")
+        self.agy_bp("close", "lab-agy")
+
+    def test_agy_draft_and_ambiguous_submit(self):
+        self.agy_fixture()
+        pastes = self.root / "pastes"
+        self.env.update(BP_FAKE_PASTES=str(pastes), BP_FAKE_IGNORE_FIRST_ENTER="1")
+        fd = self.start("agy", "lab-agy")
+        os.write(fd, b"private draft")
+        self.read_until(fd, b"private draft")
+        self.assertIn("RESULT=queued", self.agy_bp("msg", "lab-agy", "test message"))
+        time.sleep(2.3)
+        self.assertFalse(pastes.exists())
+        os.write(fd, b"\x15")
+        self.wait_agy(pastes.exists)
+        # The TUI ignores Enter. No recovery pass may submit or erase the
+        # ambiguous paste, even after the normal verification interval.
+        time.sleep(4)
+        self.assertEqual(pastes.read_text().splitlines(), ["1"])
+        self.assertFalse((self.root / "messages").exists())
+        self.assertIn("test message", self.agy_bp("peek", "lab-agy", "30"))
+        os.write(fd, b"\x03")
+        self.wait_closed("lab-agy")
 
     def test_first_claude_message_waits_for_busy_and_draft_then_delivers(self):
         shutil.copyfile(self.fake_tui, self.bin / "claude")

@@ -201,15 +201,9 @@ func observe(args []string) error {
 		return err
 	}
 	if args[1] == "agy" {
-		o, err := agyObservation(data)
-		if err != nil {
-			return err
-		}
-		if err := writeObservation(path, o); err != nil {
-			return err
-		}
-		fmt.Println("bp agy · " + o.Phase)
-		return nil
+		phase, err := recordAgyStatus(path, data)
+		fmt.Println("bp agy · " + phase)
+		return err
 	}
 	var input struct {
 		SessionID      string          `json:"session_id"`

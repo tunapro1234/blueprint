@@ -2,8 +2,10 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const agyID = "12345678-1234-1234-1234-123456789abc"
@@ -51,12 +53,109 @@ func TestAgyGuards(t *testing.T) {
 	if !IsAgentPane("agy", idle) || !AgyReady(idle) || Typing(idle) || !Typing(draft) || !ExactText(draft, "half written\nsecond line") {
 		t.Fatal("editor state")
 	}
+	if !agyHoldsMessage(draft, "half writtensecond line") || !agyHoldsMessage(draft, "half written\nsecond line") || agyHoldsMessage(draft, "halfwritten second line") {
+		t.Fatal("incorrect wrap handling")
+	}
 	if !Busy(strings.Replace(idle, "idle", "working", 1)) || !Dialog(strings.Replace(idle, "idle", "blocked", 1)) {
 		t.Fatal("busy or blocked state")
 	}
-	for _, s := range []string{"", "> \nbp agy · idle", "Select login method:\n" + idle, idle + "Allow?", strings.Replace(idle, "> ", "! ", 1), "bp agy · idle\n$ ls", strings.Replace(idle, "idle", "working", 1)} {
+	for _, s := range []string{"", "> \nbp agy · idle", "Select login method:\n" + idle, idle + "Allow?", strings.Replace(idle, "? for shortcuts", "Enter to approve · Esc", 1), strings.Replace(idle, "────────────────────", "───", 1), strings.Replace(idle, "> ", "! ", 1), "bp agy · idle\n$ ls", strings.Replace(idle, "idle", "working", 1)} {
 		if AgyReady(s) {
 			t.Fatalf("unsafe editor: %q", s)
 		}
+	}
+}
+
+// Vary the terminal state between quiet checks, paste and Enter. These
+// tests count actual input actions, including recovery keys.
+func TestAgySendTransitions(t *testing.T) {
+	const msg = "[source] test message"
+	for _, tc := range []struct {
+		name, draft, afterPaste, afterEnter string
+		wantPaste, wantEnter                int
+		want                                error
+	}{
+		{"delivered", "", "idle", "cleared", 1, 1, nil},
+		{"draft matches wire", msg, "idle", "cleared", 0, 0, ErrTyping},
+		{"dim draft", "\x1b[2mprivate\x1b[0m", "idle", "cleared", 0, 0, ErrTyping},
+		{"busy after paste", "", "working", "cleared", 1, 0, ErrUnverified},
+		{"approval after paste", "", "blocked", "cleared", 1, 0, ErrUnverified},
+		{"lost status after paste", "", "unknown", "cleared", 1, 0, ErrUnverified},
+		{"restarted process", "", "newpid", "cleared", 1, 0, ErrUnverified},
+		{"switched process", "", "shell", "cleared", 1, 0, ErrUnverified},
+		{"edited spaces", "", "spacing", "cleared", 1, 0, ErrUnverified},
+		{"changed input", "", "edited", "cleared", 1, 0, ErrUnverified},
+		{"stale frame after enter", "", "idle", "held", 1, 1, ErrUnverified},
+		{"lost status after enter", "", "idle", "unknown", 1, 1, ErrUnverified},
+		{"active after enter", "", "idle", "working", 1, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pastes, enters int
+			c := New()
+			c.Sleep = func(time.Duration) {}
+			c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "display-message":
+					if args[len(args)-1] == "#{pane_width}" {
+						return []byte("120"), nil
+					}
+					if pastes > 0 && tc.afterPaste == "shell" {
+						return []byte("zsh"), nil
+					}
+					return []byte("agy"), nil
+				case "list-panes":
+					if pastes > 0 && tc.afterPaste == "shell" {
+						return []byte("1\tzsh\t123\n"), nil
+					}
+					if pastes > 0 && tc.afterPaste == "newpid" {
+						return []byte("1\tagy\t987\n"), nil
+					}
+					return []byte("1\tagy\t123\n"), nil
+				case "list-clients", "load-buffer":
+					return nil, nil
+				case "paste-buffer":
+					pastes++
+					return nil, nil
+				case "send-keys":
+					if args[len(args)-1] != "Enter" {
+						t.Fatalf("unexpected key action %v", args)
+					}
+					enters++
+					return nil, nil
+				case "capture-pane":
+					draft, phase := tc.draft, "idle"
+					if pastes > 0 {
+						draft = msg
+						phase = tc.afterPaste
+					}
+					if enters > 0 {
+						phase = tc.afterEnter
+						if phase != "held" {
+							draft = ""
+						}
+					}
+					switch phase {
+					case "unknown":
+						return []byte("repainting"), nil
+					case "held", "cleared", "shell", "newpid":
+						phase = "idle"
+					case "spacing":
+						phase = "idle"
+						draft = strings.Replace(msg, "test message", "test  message", 1)
+					case "edited":
+						phase = "idle"
+						draft += " by user"
+					}
+					return []byte("Antigravity CLI\nready\n────────────────────\n> " + draft + "\n────────────────────\n? for shortcuts\nbp agy · " + phase + "\n"), nil
+				default:
+					t.Fatalf("unexpected tmux operation %v", args)
+					return nil, nil
+				}
+			}
+			err := c.SendForce(context.Background(), "test", msg)
+			if !errors.Is(err, tc.want) || pastes != tc.wantPaste || enters != tc.wantEnter {
+				t.Fatalf("got paste=%d Enter=%d err=%v, want %d/%d %v", pastes, enters, err, tc.wantPaste, tc.wantEnter, tc.want)
+			}
+		})
 	}
 }

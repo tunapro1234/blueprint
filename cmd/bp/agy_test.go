@@ -73,3 +73,30 @@ func TestAgyObservation(t *testing.T) {
 		t.Fatal(args, obs, err)
 	}
 }
+
+func TestAgyConversationSwitch(t *testing.T) {
+	const a = "12345678-1234-1234-1234-123456789abc"
+	const b = "12345678-1234-1234-1234-123456789def"
+	for _, explicit := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "observation.json")
+		if explicit {
+			if _, err := pinAgyConversation(path, strings.ToUpper(a)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct{ id, phase string }{{"", "blocked"}, {a, "idle"}, {b, "blocked"}, {"", "blocked"}, {a, "idle"}} {
+			data := []byte(`{"product":"antigravity","cwd":"/tmp","agent_state":"idle","conversation_id":"` + tc.id + `"}`)
+			got, err := recordAgyStatus(path, data)
+			if err != nil || got != tc.phase {
+				t.Fatalf("explicit=%v id=%s phase=%s err=%v", explicit, tc.id, got, err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil || strings.Contains(string(raw), b) {
+				t.Fatal("foreign conversation persisted", err)
+			}
+			if tc.id == b && (!strings.Contains(string(raw), a) || !strings.Contains(string(raw), "mismatch")) {
+				t.Fatal("original conversation lost")
+			}
+		}
+	}
+}

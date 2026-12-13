@@ -1,0 +1,75 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestAgyLocal(t *testing.T) {
+	for _, args := range [][]string{{"--model", "foo", "login"}, {"--prompt=ok"}, {"-p", "ask"}, {"conversations", "list"}, {"--agent=default", "mcp", "list"}, {"--version"}, {"acp"}} {
+		if !batchCommand("agy", args) {
+			t.Fatal(args)
+		}
+	}
+	id := "12345678-1234-1234-1234-123456789abc"
+	mode := []string{"--effort", "high", "--project", "login", "--sandbox"}
+	args := append(append([]string{}, mode...), "-i", "help", "--conversation="+id)
+	if !localHarness("agy") || batchCommand("agy", args) {
+		t.Fatal(args)
+	}
+	o := nativeLaunch("agy", args)
+	if o == nil || !o.Agy || o.ResumeID != id || !o.Resume || !reflect.DeepEqual(o.Args, mode) || launchHarnessName(*o) != "agy" || hopHarness(o) != "agy" {
+		t.Fatalf("%+v", o)
+	}
+	if err := o.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgyObservation(t *testing.T) {
+	data := `{"product":"antigravity","conversation_id":"12345678-1234-1234-1234-123456789abc","agent_state":"idle","cwd":"/tmp","model":{"id":"test-model","effort":"high"},"context_window":{"context_window_size":10000,"used_percentage":12.5},"email":"private","quota":{"private":true}}`
+	o, err := agyObservation([]byte(data))
+	if err != nil || o.Phase != "idle" || o.Model != "test-model" || o.Effort != "high" || o.Context == nil || *o.Context != 1250 {
+		t.Fatal(o, err)
+	}
+	b, _ := json.Marshal(o)
+	if strings.Contains(string(b), "private") {
+		t.Fatal("private field copied")
+	}
+	for _, field := range []string{`"pending_input_count":1`, `"tool_confirmation_pending":true`, `"vim":{"mode":"NORMAL"}`} {
+		obs, err := agyObservation([]byte("{" + field + "," + data[1:]))
+		if err != nil || obs.Phase != "blocked" {
+			t.Fatal(field, obs, err)
+		}
+	}
+	for _, state := range []string{"tool_use", "working", "initializing", "error", "reviewing", "future"} {
+		obs, err := agyObservation([]byte(strings.Replace(data, "idle", state, 1)))
+		if err != nil || obs.Phase == "idle" {
+			t.Fatal(state, obs, err)
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "observation.json")
+	args, obs, err := agyObservationArgs([]string{"--sandbox"}, "bp _observe test agy", path)
+	if err != nil || obs != path || len(args) != 3 {
+		t.Fatal(args, obs, err)
+	}
+	stat, err := os.Stat(args[1])
+	if err != nil || stat.Mode().Perm() != 0600 {
+		t.Fatal(stat, err)
+	}
+	got := recordedSessionArgs(append([]string{"lab-test", "agy", path, "/bin/agy"}, args...))
+	if !reflect.DeepEqual(got, []string{"--sandbox"}) {
+		t.Fatal(got)
+	}
+	custom := []string{"--settings", "mine.json"}
+	args, obs, err = agyObservationArgs(custom, "", path)
+	if err != nil || obs != "" || !reflect.DeepEqual(custom, args) {
+		t.Fatal(args, obs, err)
+	}
+}

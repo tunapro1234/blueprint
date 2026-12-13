@@ -58,7 +58,7 @@ func effectiveLaunchAccount(fleet book.Fleet, name, parent, own string) string {
 // honoured fails the launch rather than silently starting on another account.
 func (a *app) applyLaunchAccount(binding string, opts *bptmux.OpenOptions) error {
 	opts.ClaudeAccount, opts.ClaudeConfigDir = "", ""
-	if opts.Codex || opts.Hermes || opts.OpenCode {
+	if !opts.IsClaude() {
 		return nil
 	}
 	if binding == "" || strings.EqualFold(binding, claudeacct.DefaultAccount) {

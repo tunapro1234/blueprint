@@ -120,7 +120,12 @@ func AdoptThread(paths []string, target, thread string, live func(string) bool) 
 			if !binding.Archived && live != nil && live(agent.Name) {
 				return nil, fmt.Errorf("thread %s is held by live tmux session %s; use bp attach %s; --adopt cannot move a live thread", thread, agent.Name, agent.Name)
 			}
-			if clearThreadReference(row, thread) {
+			cleared := clearThreadReference(row, thread)
+			if agent.Launch != nil && agent.Launch.Agy && AgyConversation(agent) == thread {
+				delete(row, "localRuntime")
+				cleared = true
+			}
+			if cleared {
 				file.changed = true
 				moved = append(moved, binding)
 			}

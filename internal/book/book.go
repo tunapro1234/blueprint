@@ -291,6 +291,9 @@ func agentThreads(agent *Agent) []string {
 	add(agent.IdentityThreadID)
 	if agent.Launch != nil {
 		add(agent.Launch.ResumeID)
+		if agent.Launch.Agy {
+			add(AgyConversation(*agent))
+		}
 	}
 	return threads
 }

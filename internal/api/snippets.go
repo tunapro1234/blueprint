@@ -10,6 +10,9 @@ import (
 // an empty url it is the stdio server `bp mcp`; otherwise the local
 // streamable HTTP endpoint, authenticated with the token from bp api token.
 func ClientSnippet(client, url string) (string, error) {
+	if strings.EqualFold(client, "agy") {
+		client = "antigravity"
+	}
 	snippets := stdioSnippets
 	if url != "" {
 		snippets = httpSnippets

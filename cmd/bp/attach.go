@@ -161,7 +161,9 @@ func (a *app) attach(args []string) error {
 		openArgs := []string{name, folder, "--resume", "--no-prompt"}
 		if record.Agent.Launch.ResumeID == "" && !record.Agent.Launch.Hermes {
 			thread := record.Agent.IdentityThreadID
-			if thread == "" && record.Agent.NativeTitle != nil {
+			if record.Agent.Launch.Agy {
+				thread = book.AgyConversation(record.Agent)
+			} else if thread == "" && record.Agent.NativeTitle != nil {
 				thread = record.Agent.NativeTitle.ThreadID
 			}
 			if thread == "" {

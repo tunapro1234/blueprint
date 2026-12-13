@@ -787,6 +787,8 @@ func hopLaunch(harness, sessionID string) *bptmux.OpenOptions {
 		return &bptmux.OpenOptions{Codex: true}
 	case "hermes":
 		return &bptmux.OpenOptions{Hermes: true}
+	case "agy":
+		return &bptmux.OpenOptions{Agy: true}
 	case "opencode":
 		return &bptmux.OpenOptions{OpenCode: true}
 	default:
@@ -806,6 +808,8 @@ func hopHarness(o *bptmux.OpenOptions) string {
 		return "codex"
 	case o.Hermes:
 		return "hermes"
+	case o.Agy:
+		return "agy"
 	case o.OpenCode:
 		return "opencode"
 	default:
@@ -819,6 +823,8 @@ func harnessFlag(h string) []string {
 		return []string{"--codex"}
 	case "hermes":
 		return []string{"--hermes"}
+	case "agy":
+		return []string{"--agy"}
 	case "opencode":
 		return []string{"--opencode"}
 	default:

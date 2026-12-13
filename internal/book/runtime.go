@@ -55,7 +55,9 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 		}
 		return state, false
 	}
-	if agent.Local != nil {
+	if process.Command == "agy" || (agent.Local != nil && agent.Local.Harness == "agy") {
+		state = agyRuntime(agent, process, pane, a)
+	} else if agent.Local != nil {
 		state = localRuntime(agent.Local, process.PID, a)
 	} else if bptmux.IsCodexCommand(process.Command) && (process.Command != "node" || bptmux.CodexPane(pane)) {
 		state = codexRuntime(ctx, process.PID, agent, a)
@@ -100,7 +102,7 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 		a.State, a.Source, a.Reason = "blocked", "pane", bptmux.BlockedByRemoteMenu
 	} else if title, ok := bptmux.ClaudeChoiceScreen(pane); ok {
 		a.State, a.Source, a.Reason = "blocked", "pane", bptmux.BlockedByClaudeChoice+" ("+title+")"
-	} else if bptmux.Dialog(pane) {
+	} else if bptmux.Dialog(pane) && state.Runtime != "agy" {
 		a.State, a.Source, a.Reason = "blocked", "pane", "dialog or navigation/search input"
 	}
 	a.DeliveryBlocked = a.State != "idle" || bptmux.Typing(pane)
@@ -286,7 +288,7 @@ func remoteTranscript(home, id, path string) bool {
 }
 
 func launchThread(agent Agent, codex bool) string {
-	if agent.Launch != nil && agent.Launch.Codex == codex && !agent.Launch.Hermes && !agent.Launch.OpenCode {
+	if agent.Launch != nil && agent.Launch.Codex == codex && !agent.Launch.Hermes && !agent.Launch.OpenCode && !agent.Launch.Agy {
 		return agent.Launch.ResumeID
 	}
 	return ""
@@ -342,6 +344,9 @@ func runtimeForWith(ctx context.Context, client *bptmux.Client, fleet Fleet, nam
 			}
 			codex := strings.HasPrefix(state.Runtime, "codex")
 			claim := (codex && entry.IdentityThreadID == a.ThreadID) || launchThread(entry, codex) == a.ThreadID
+			if state.Runtime == "agy" {
+				claim = entry.Launch != nil && entry.Launch.Agy && entry.Launch.ResumeID == a.ThreadID
+			}
 			if entry.Local != nil && entry.Local.Harness == state.Runtime {
 				if observed, err := cache.ReadLocalObservation(entry.Local, entry.Local.PID); err == nil && observed.SessionID == a.ThreadID {
 					claim = true
@@ -416,7 +421,7 @@ func runtimeBlockReason(name string, fleet Fleet, state cache.State, force bool)
 	if a == nil {
 		return "runtime unknown: no observation"
 	}
-	if a.Reason == "" && a.ThreadID != "" && (a.State == "idle" || (force && a.State == "working" && state.Runtime != "hermes")) {
+	if a.Reason == "" && a.ThreadID != "" && (a.State == "idle" || (force && a.State == "working" && state.Runtime != "hermes" && state.Runtime != "agy")) {
 		return ""
 	}
 	if a.Reason == reasonLoginExpired && a.ThreadID != "" {

@@ -18,6 +18,82 @@
   ],
   "harnesses": [
     {
+      "kind": "agy",
+      "name": "Antigravity CLI",
+      "vendor": "Google",
+      "class": "cli",
+      "checked": "1.5.30, 2026-12-13",
+      "login": "agy login",
+      "binaries": [
+        "agy"
+      ],
+      "interactive": true,
+      "headless": "agy --print \u003cprompt\u003e",
+      "resume": {
+        "continue": "agy --continue",
+        "by_id": "agy --conversation \u003cid\u003e",
+        "id_format": "UUID"
+      },
+      "mcp": {
+        "client": true,
+        "bp_setup": "bp api config antigravity"
+      },
+      "hooks": {},
+      "transcripts": {},
+      "compaction": {},
+      "screen": {
+        "busy": "statusLine agent_state working or tool_use",
+        "idle": "idle status callback and a readable editor",
+        "dialogs": "sign-in, tool confirmation, pending input and non-insert Vim modes block delivery"
+      },
+      "usage": "Per-session statusLine JSON reports the model, effort and context window.",
+      "delivery": [
+        "terminal",
+        "pull"
+      ],
+      "behaviors": {
+        "B1-receive-at-turn-boundary": {
+          "support": "partial",
+          "via": "terminal",
+          "note": "Requires the bp status line and a recognized composer layout"
+        },
+        "B2-never-interrupt-busy-turn": {
+          "support": "partial",
+          "via": "terminal",
+          "note": "Busy, blocked and unknown states wait even on forced sends"
+        },
+        "B3-confirm-delivery": {
+          "support": "partial",
+          "via": "terminal",
+          "note": "Screen verification only, no transcript witness"
+        },
+        "B4-survive-compaction": {
+          "support": "unknown"
+        },
+        "B5-resume-after-restart": {
+          "support": "partial",
+          "via": "terminal",
+          "note": "Explicit or observed conversation UUID only for managed revivals"
+        },
+        "B6-report-context-and-usage": {
+          "support": "partial",
+          "via": "terminal",
+          "note": "Model and context, no aggregate token collection"
+        },
+        "B7-rename-and-title": {
+          "support": "unsupported"
+        },
+        "B8-identity-after-compaction": {
+          "support": "unknown"
+        }
+      },
+      "sources": [
+        "agy --help",
+        "https://antigravity.google/docs/cli/statusline/",
+        "internal/tmux/agy_test.go"
+      ]
+    },
+    {
       "kind": "claude",
       "name": "Claude Code",
       "vendor": "Anthropic",

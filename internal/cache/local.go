@@ -20,6 +20,8 @@ type LocalBinding struct {
 }
 
 type LocalObservation struct {
+	Phase          string    `json:"phase,omitempty"`
+	Effort         string    `json:"effort,omitempty"`
 	SessionID      string    `json:"session_id"`
 	TranscriptPath string    `json:"transcript_path"`
 	CWD            string    `json:"cwd"`
@@ -43,7 +45,7 @@ func ReadLocalObservation(binding *LocalBinding, pid int) (LocalObservation, err
 	if err := json.Unmarshal(data, &observation); err != nil {
 		return observation, fmt.Errorf("invalid local session observation")
 	}
-	if !localSessionID.MatchString(observation.SessionID) || !filepath.IsAbs(observation.CWD) || !filepath.IsAbs(observation.TranscriptPath) || observation.ObservedAt.IsZero() {
+	if !localSessionID.MatchString(observation.SessionID) || !filepath.IsAbs(observation.CWD) || (binding.Harness != "agy" && !filepath.IsAbs(observation.TranscriptPath)) || observation.ObservedAt.IsZero() {
 		return observation, fmt.Errorf("incomplete local session observation")
 	}
 	return observation, nil

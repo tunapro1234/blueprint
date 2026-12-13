@@ -46,7 +46,7 @@ const paneSanityCooldown = 24 * time.Hour
 // it: a non-shell pane is reported whatever runs inside it, and a known binary
 // only makes the message more specific. A watchdog that needs updating for each
 // new TUI is the thing it was supposed to replace.
-var agentBinaries = []string{"claude", "codex", "hermes", "opencode"}
+var agentBinaries = []string{"claude", "codex", "hermes", "opencode", "agy"}
 
 // paneObservation is one session as a sweep saw it. Keeping the decision away
 // from tmux and /proc is what makes the rules testable.

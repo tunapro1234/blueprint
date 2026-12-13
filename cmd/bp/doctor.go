@@ -163,7 +163,7 @@ func doctor(cfg bpconfig.Config, configErr error, args []string) error {
 		add("shell_integration", nil, "not used (sessions module off)")
 	}
 	clis := []string{}
-	for _, name := range []string{"codex", "claude", "opencode", "hermes"} {
+	for _, name := range []string{"codex", "claude", "opencode", "hermes", "agy"} {
 		if p, err := exec.LookPath(name); err == nil {
 			clis = append(clis, p)
 		}

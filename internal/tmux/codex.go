@@ -208,6 +208,9 @@ var _ = strings.TrimSpace
 
 // Modal confirmation belongs to the user, even if an old composer is visible.
 func paneDialog(pane string) bool {
+	if agyPhase(pane) == "blocked" {
+		return true
+	}
 	if hermesDialog(pane) || codexSearchActive(pane) || codexNavigationMenu(pane) {
 		return true
 	}

@@ -28,6 +28,7 @@ const (
 	Codex    Kind = "codex"
 	Hermes   Kind = "hermes"
 	OpenCode Kind = "opencode"
+	Agy      Kind = "agy"
 )
 
 // Path is one way a message can reach an agent (docs/direction.md, "Delivery

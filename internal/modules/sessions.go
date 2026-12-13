@@ -42,6 +42,7 @@ _bp_install_function() {
 _bp_install_function codex
 _bp_install_function claude
 _bp_install_function opencode
+_bp_install_function agy
 _bp_install_function hermes
 unset -f _bp_install_function
 `

@@ -128,7 +128,7 @@ func (a *app) onboard(args []string) error {
 			extra = append(extra, args[i+1:]...)
 			i = len(args)
 		default:
-			return fmt.Errorf("usage: bp onboard [--cli codex|claude|opencode|custom] [--prepare] [-- arguments...]")
+			return fmt.Errorf("usage: bp onboard [--cli codex|claude|opencode|agy|custom] [--prepare] [-- arguments...]")
 		}
 	}
 	if a.config.Legacy {
@@ -159,8 +159,8 @@ func (a *app) onboard(args []string) error {
 			return fmt.Errorf("run bp onboard in a terminal, or use --cli <command> --prepare")
 		}
 		defer tty.Close()
-		fmt.Fprintln(tty, "Which CLI should bp use for your main agent? codex / claude / opencode / custom")
-		for _, name := range []string{"codex", "claude", "opencode"} {
+		fmt.Fprintln(tty, "Which CLI should bp use for your main agent? codex / claude / opencode / agy / custom")
+		for _, name := range []string{"codex", "claude", "opencode", "agy"} {
 			if _, err := exec.LookPath(name); err == nil {
 				fmt.Fprintln(tty, "  installed:", name)
 			}
@@ -172,7 +172,7 @@ func (a *app) onboard(args []string) error {
 		}
 		cli = strings.TrimSpace(line)
 	}
-	if cli != "codex" && cli != "claude" && cli != "opencode" && cli != "custom" {
+	if cli != "codex" && cli != "claude" && cli != "opencode" && cli != "agy" && cli != "custom" {
 		return fmt.Errorf("unsupported onboarding CLI %q; for another executable use --cli custom -- /path/to/command [args...]", cli)
 	}
 	if cli == "custom" && len(extra) == 0 && previous.CLI == "custom" {
@@ -284,7 +284,9 @@ func (a *app) onboard(args []string) error {
 		}
 	}
 	launch := append([]string{"run", "--name", name, cli}, nativeArgs...)
-	if cli == "opencode" {
+	if cli == "agy" {
+		launch = append(launch, "--prompt-interactive", prompt)
+	} else if cli == "opencode" {
 		launch = append(launch, "--prompt", prompt)
 	} else if cli == "custom" {
 		replaced := false

@@ -142,9 +142,9 @@ func Validate(schema Schema) error {
 			return fmt.Errorf("%s.folder escapes the project root", label)
 		}
 		switch agent.Runtime {
-		case "claude", "codex", "hermes", "opencode":
+		case "claude", "codex", "hermes", "opencode", "agy":
 		default:
-			return fmt.Errorf("%s.runtime must be claude, codex, hermes, or opencode", label)
+			return fmt.Errorf("%s.runtime must be claude, codex, hermes, opencode, or agy", label)
 		}
 		if schema.History != "none" && agent.Runtime != "claude" && agent.Runtime != "codex" {
 			return fmt.Errorf("%s runtime %s is not supported with history %s; use history none", label, agent.Runtime, schema.History)
@@ -169,7 +169,7 @@ func Validate(schema Schema) error {
 		if agent.Launch == "no-sandbox" && agent.Runtime != "codex" {
 			return fmt.Errorf("%s.launch no-sandbox requires the codex runtime", label)
 		}
-		if agent.Effort != "" && agent.Runtime != "claude" && agent.Runtime != "codex" {
+		if agent.Effort != "" && agent.Runtime != "claude" && agent.Runtime != "codex" && agent.Runtime != "agy" {
 			return fmt.Errorf("%s.effort is not supported by the %s runtime", label, agent.Runtime)
 		}
 		byName[agent.Name] = agent

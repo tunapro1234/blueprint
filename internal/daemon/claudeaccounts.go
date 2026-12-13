@@ -304,7 +304,7 @@ func switchMessage(d claudeacct.Decision, to claudeacct.Slot) string {
 // which account pays for it.
 func (s *Service) keepaliveAccount(fleet book.Fleet, name string, opts *bptmux.OpenOptions) {
 	opts.ClaudeAccount, opts.ClaudeConfigDir = "", ""
-	if opts.Codex || opts.Hermes || opts.OpenCode {
+	if !opts.IsClaude() {
 		return
 	}
 	binding, _ := fleet.EffectiveClaudeAccount(name)

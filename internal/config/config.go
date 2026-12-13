@@ -639,6 +639,7 @@ func defaultCLIUpdates() map[string][]string {
 		"claude":   {"claude", "update"},
 		"codex":    {"npm", "install", "-g", "@openai/codex@latest"},
 		"opencode": {"opencode", "upgrade"},
+		"agy":      {"agy", "update"},
 		"hermes":   {"hermes", "update"},
 	}
 }

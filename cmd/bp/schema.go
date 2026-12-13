@@ -230,20 +230,11 @@ func exportedSchemaAgent(root string, agent book.Agent) (projectschema.Agent, er
 
 func runtimeForSchema(agent book.Agent) string {
 	if agent.Launch != nil {
-		switch {
-		case agent.Launch.Codex:
-			return "codex"
-		case agent.Launch.Hermes:
-			return "hermes"
-		case agent.Launch.OpenCode:
-			return "opencode"
-		default:
-			return "claude"
-		}
+		return launchHarnessName(*agent.Launch)
 	}
 	if agent.Local != nil {
 		switch agent.Local.Harness {
-		case "claude", "codex", "hermes", "opencode":
+		case "claude", "codex", "hermes", "opencode", "agy":
 			return agent.Local.Harness
 		}
 	}

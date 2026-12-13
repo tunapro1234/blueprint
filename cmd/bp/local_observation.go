@@ -22,7 +22,7 @@ import (
 // The CLI calls these observers itself. No prompt, model request, copied
 // conversation, global harness setting, or cwd-based session selection.
 func (a *app) prepareLocalObservation(harness string, args []string) ([]string, string, error) {
-	if !a.config.LocalObservation || (harness != "claude" && harness != "codex" && harness != "opencode") {
+	if !a.config.LocalObservation || (harness != "claude" && harness != "codex" && harness != "opencode" && harness != "agy") {
 		return args, "", nil
 	}
 	if harness == "codex" {
@@ -46,6 +46,9 @@ func (a *app) prepareLocalObservation(harness string, args []string) ([]string, 
 	}
 	path := filepath.Join(dir, "observation.json")
 	command := quoteShell(self) + " _observe " + quoteShell(path) + " " + harness
+	if harness == "agy" {
+		return agyObservationArgs(args, command, path)
+	}
 	if harness == "codex" || harness == "opencode" {
 		// No flag to add: the binding itself records harness, pid and cwd, so an
 		// opencode row is no longer name-only and its liveness is observable (#17).
@@ -183,7 +186,7 @@ func localClaudeStatusLine(cli map[string]any, args []string) (map[string]any, e
 // observe is internal and deliberately bypasses app initialization. Status
 // callbacks can run inside a CLI sandbox; they need only their launch directory.
 func observe(args []string) error {
-	if len(args) < 2 || len(args) > 3 || (args[1] != "claude" && args[1] != "codex") {
+	if len(args) < 2 || len(args) > 3 || (args[1] != "claude" && args[1] != "codex" && args[1] != "agy") {
 		return fmt.Errorf("invalid observer invocation")
 	}
 	path := args[0]
@@ -196,6 +199,17 @@ func observe(args []string) error {
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 2<<20))
 	if err != nil {
 		return err
+	}
+	if args[1] == "agy" {
+		o, err := agyObservation(data)
+		if err != nil {
+			return err
+		}
+		if err := writeObservation(path, o); err != nil {
+			return err
+		}
+		fmt.Println("bp agy · " + o.Phase)
+		return nil
 	}
 	var input struct {
 		SessionID      string          `json:"session_id"`
@@ -247,19 +261,7 @@ func observe(args []string) error {
 		value.Model = ""
 		_ = json.Unmarshal(input.Model, &value.Model)
 	}
-	encoded, _ := json.Marshal(value)
-	f, err := os.CreateTemp(filepath.Dir(path), ".observation-")
-	if err != nil {
-		return err
-	}
-	if _, err = f.Write(encoded); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
+	if err := writeObservation(path, value); err != nil {
 		return err
 	}
 	if len(args) == 3 {
@@ -281,4 +283,23 @@ func localPID(path string) int {
 	data, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "pid"))
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	return pid
+}
+
+func writeObservation(path string, value cache.LocalObservation) error {
+	encoded, _ := json.Marshal(value)
+	f, err := os.CreateTemp(filepath.Dir(path), ".observation-")
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(encoded); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return nil
 }

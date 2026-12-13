@@ -110,7 +110,7 @@ const apiUsage = `usage:
   bp serve --api [--listen 127.0.0.1:PORT] [--no-socket]
   bp mcp [--as <name>]
   bp api token [--path]
-  bp api config <claude|codex|gemini|antigravity|grok|opencode|cursor|hermes> [--http]
+  bp api config <claude|codex|gemini|antigravity|agy|grok|opencode|cursor|hermes> [--http]
   bp api gateway clients|pair|token|revoke`
 
 // serve runs the local API in the foreground.

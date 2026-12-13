@@ -30,6 +30,10 @@ var promptLine = regexp.MustCompile("^(?:\x1b\\[[0-9;]*m|[\t ])*[❯›](?:\x1b\
 // Typing reports whether the final rendered composer line contains real text.
 // Older prompt lines are deliberately ignored.
 func Typing(pane string) bool {
+	if agyPhase(pane) != "" {
+		box, _, ok := agyComposerBox(pane)
+		return !ok || box != ""
+	}
 	if box, _, ok := codexComposerBox(pane); ok {
 		return stripSpace(box) != ""
 	}
@@ -503,6 +507,9 @@ func busyRegion(pane string) []string {
 // shell command, so it would add false-positive surface (its shape survives being
 // quoted much better) for no coverage.
 func Busy(pane string) bool {
+	if agyPhase(pane) == "working" {
+		return true
+	}
 	// A THIRD signature, added 2026-08-22: Hermes' busy composer row
 	// ("⚕ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel"). It is asked
 	// first because it is the cheapest and because on a Hermes pane neither of the
@@ -1358,12 +1365,21 @@ func (c *Client) requireAgentPane(ctx context.Context, session string) error {
 	if IsAgentCommand(cmd) {
 		return nil
 	}
-	if !IsHermesCommand(cmd) && !IsCodexCommand(cmd) && !IsOpenCodeCommand(cmd) {
+	if !IsHermesCommand(cmd) && !IsCodexCommand(cmd) && !IsOpenCodeCommand(cmd) && cmd != "agy" {
 		return ErrNotAgent
 	}
 	pane, err := c.Capture(ctx, session)
 	if err != nil {
 		return err
+	}
+	if cmd == "agy" {
+		if agyPhase(pane) == "working" {
+			return ErrBusy
+		}
+		if !AgyReady(pane) {
+			return ErrDialog
+		}
+		return nil
 	}
 	if IsHermesCommand(cmd) && HermesPane(pane) ||
 		IsCodexCommand(cmd) && CodexPane(pane) ||
@@ -1552,10 +1568,13 @@ func (c *Client) readyToSend(ctx context.Context, session, firstPane string, for
 	if err != nil || Typing(secondPane) {
 		return false, err
 	}
+	if agyPhase(firstPane) != "" && !AgyReady(secondPane) {
+		return false, ErrDialog
+	}
 	if paneDialog(secondPane) {
 		return false, ErrDialog
 	}
-	if Busy(secondPane) && (!force || hermesForceRefused(secondPane)) {
+	if Busy(secondPane) && (!force || agyPhase(secondPane) != "" || hermesForceRefused(secondPane)) {
 		return false, ErrBusy
 	}
 	if AuthExpired(secondPane) {
@@ -2388,7 +2407,7 @@ func (c *Client) resolveStuckPaste(ctx context.Context, target, session, message
 	if paneDialog(pane) {
 		return nil, "", stuckAbsent, ErrDialog
 	}
-	if Busy(pane) && (!force || hermesForceRefused(pane)) {
+	if Busy(pane) && (!force || agyPhase(pane) != "" || hermesForceRefused(pane)) {
 		// A pane mid-turn is refused HERE, before anything is pasted. It used to
 		// fall through as stuckAbsent into readyToSend, which asks about typing,
 		// credentials and client activity but never about BUSY — so a message was
@@ -2937,6 +2956,7 @@ type OpenOptions struct {
 	Remote    string `json:"remote,omitempty"`
 	Hermes    bool   `json:"hermes,omitempty"`
 	OpenCode  bool   `json:"opencode,omitempty"`
+	Agy       bool   `json:"agy,omitempty"`
 	NoSandbox bool   `json:"noSandbox,omitempty"`
 	// Args are the native CLI flags the agent was launched with (model,
 	// reasoning effort, --search, --yolo, …). They are recorded so a revive or
@@ -2969,9 +2989,19 @@ type OpenOptions struct {
 
 var codexThreadID = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
+// IsClaude reports the default harness when no other CLI was selected.
+func (o OpenOptions) IsClaude() bool {
+	return !o.Codex && !o.Hermes && !o.OpenCode && !o.Agy
+}
+
 func (o OpenOptions) Validate() error {
-	if boolCount(o.Codex, o.Hermes, o.OpenCode) > 1 {
+	if boolCount(o.Codex, o.Hermes, o.OpenCode, o.Agy) > 1 {
 		return fmt.Errorf("choose one harness")
+	}
+	if o.Agy {
+		if err := o.validateAgy(); err != nil {
+			return err
+		}
 	}
 	if o.NoSandbox && !o.Codex {
 		return fmt.Errorf("--no-sandbox requires Codex")
@@ -3251,6 +3281,8 @@ func codexRemoteResumePermissionConfig(value string) bool {
 // use it to locate the executable after any environment assignments.
 func launchBinary(opts OpenOptions) string {
 	switch {
+	case opts.Agy:
+		return "agy"
 	case opts.OpenCode:
 		return "opencode"
 	case opts.Hermes:
@@ -3414,7 +3446,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	if err := opts.Validate(); err != nil {
 		return err
 	}
-	if opts.Resume && !opts.Codex && !opts.Hermes && !opts.OpenCode {
+	if opts.Resume && opts.IsClaude() {
 		path, err := ResolveSessionPath(opts.ProjectsRoot(), dir, session, opts.ResumeID)
 		if err != nil {
 			return err
@@ -3486,7 +3518,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	// so the bridge never shows its random default title. A recorded --name is
 	// dropped by nativeLaunch, so the bp name always wins.
 	command := "CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=" + session + " claude --dangerously-skip-permissions --name " + shellQuote(session)
-	if opts.Resume && !opts.Codex && !opts.Hermes && !opts.OpenCode {
+	if opts.Resume && opts.IsClaude() {
 		// Resume THIS agent's own conversation by id, not `claude -c` (which
 		// continues whichever conversation in the cwd is most recent and so
 		// grabs a co-located agent's session in a shared directory).
@@ -3518,6 +3550,12 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	if opts.OpenCode {
 		command = "opencode"
 	}
+	if opts.Agy {
+		command = "agy"
+		if opts.Resume {
+			command += " --conversation " + shellQuote(opts.ResumeID)
+		}
+	}
 	bin := launchBinary(opts)
 	recordedArgs := opts.Args
 	if opts.Codex && opts.Remote != "" && opts.Resume {
@@ -3540,7 +3578,10 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	// A brand-new Codex may not persist a rollout until its first user turn.
 	// Supply that first prompt through the native CLI, before a user can type
 	// into the TUI, instead of waiting for transcript evidence it must create.
-	nativeOnboarding := opts.Codex && !opts.Resume && !opts.NoPrompt
+	nativeOnboarding := (opts.Codex || opts.Agy) && !opts.Resume && !opts.NoPrompt
+	if nativeOnboarding && opts.Agy {
+		command += " --prompt-interactive"
+	}
 	if nativeOnboarding {
 		command += " " + shellQuote(fmt.Sprintf(portableOnboarding, session))
 	}
@@ -3577,7 +3618,15 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 				progress("waiting: " + state + " (bp peek " + session + ")")
 			}
 			lower := strings.ToLower(pane)
-			if opts.OpenCode {
+			if opts.Agy {
+				if cmd, err := c.PaneCommand(ctx, session); err == nil && cmd == "agy" && strings.TrimSpace(pane) != "" {
+					if msg := AgyBlock(pane); msg != "" && warn != nil {
+						warn(session + ": " + msg + " (bp attach " + session + ")")
+					}
+					progress("Antigravity started")
+					return nil
+				}
+			} else if opts.OpenCode {
 				if OpenCodePane(pane) && !openCodeBusy(pane) {
 					ready = true
 					break
@@ -3665,7 +3714,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	// otherwise it says so, and the startup commands and onboarding prompt,
 	// which could only fail on it, are not sent.
 	choice := ""
-	if !opts.Codex && !opts.Hermes && !opts.OpenCode {
+	if opts.IsClaude() {
 		if pane, err := c.Capture(ctx, session); err == nil {
 			if title, ok := ClaudeChoiceScreen(pane); ok {
 				choice = title
@@ -3685,7 +3734,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 			}
 		}
 	}
-	if choice == "" && !opts.Codex && !opts.Hermes && !opts.OpenCode && !opts.RemoteControl && opts.Resume {
+	if choice == "" && opts.IsClaude() && !opts.RemoteControl && opts.Resume {
 		// Remote Control is off by default, but a resumed session that was
 		// connected reconnects on its own (its banner then reads "· /rc").
 		// Disconnect it so the default holds after every resume.
@@ -3701,7 +3750,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 			c.Sleep(2 * time.Second)
 		}
 	}
-	if choice == "" && !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.RemoteControl {
+	if choice == "" && opts.IsClaude() && opts.RemoteControl {
 		c.sendStartupCommand(ctx, session, "/remote-control")
 		// When RC is already active (a resumed session reconnects on its own)
 		// the command opens the Continue/Disconnect menu instead of just
@@ -3734,7 +3783,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 			warn("WARNING: " + session + " requested --no-sandbox but the pane command is still \"bwrap\": CODEX_BWRAPPED=1 did not reach the command. In this state the agent cannot run commands in a non-git directory; close it with bp close " + session + " and try reopening it.")
 		}
 	}
-	if choice == "" && !opts.NoPrompt && !nativeOnboarding {
+	if choice == "" && !opts.NoPrompt && !nativeOnboarding && !opts.Agy {
 		if err := c.Send(ctx, session, OnboardingPrompt(session)); err != nil {
 			if warn != nil {
 				warn("WARNING: could not send onboarding prompt: " + err.Error())
@@ -3842,7 +3891,7 @@ func (c *Client) CallingSession(ctx context.Context) (string, error) {
 // ClaudeConfigPrefix is the environment assignment that starts an
 // account-bound Claude agent in its account's profile home, or "".
 func ClaudeConfigPrefix(opts OpenOptions) string {
-	if opts.ClaudeConfigDir == "" || opts.Codex || opts.Hermes || opts.OpenCode {
+	if opts.ClaudeConfigDir == "" || !opts.IsClaude() {
 		return ""
 	}
 	return "CLAUDE_CONFIG_DIR=" + shellQuote(opts.ClaudeConfigDir) + " "

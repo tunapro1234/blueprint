@@ -1,6 +1,6 @@
 package harness
 
-// The four harnesses bp drives today. Facts are checked against the binaries
+// The harnesses bp drives today. Facts are checked against the binaries
 // installed on the reference host and against bp's own measured behavior; the
 // Checked field names the versions.
 
@@ -147,7 +147,7 @@ var _ = register(&Descriptor{
 		Event: "session.compacted plugin event; experimental.session.compacting hook"},
 	Screen: ScreenFacts{Busy: "progress dots with 'esc interrupt'", Idle: "┃ rail composer, 'Ask anything...' placeholder, ╹▀▀▀ bottom edge",
 		Paste: "[Pasted ~N lines] chip", Submit: "Enter", Dialogs: "permission prompts"},
-	Usage:        "opencode stats; step-finish parts carry tokens",
+	Usage:        "opencode stats; step-finish parts carry tokens; assistant message data carries tokens (input, output, reasoning, cache.read/write) and modelID/providerID, read by bp tokens collect through opencode db --format json",
 	Instructions: "AGENTS.md (/init creates it)",
 	Terms:        "open source; provider terms apply",
 	Delivery:     []Path{PathTerminal, PathPush, PathHooks, PathPull},

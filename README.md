@@ -99,6 +99,41 @@ carries your login name; for Codex on macOS, see [Known issues](#known-issues).
 quotes: inside double quotes your shell would expand `$(…)` and backticks
 before bp sees the text.
 
+## Google Antigravity CLI
+
+Sign in with `agy login` as the user who will run the agent. Use an existing
+directory for the workspace.
+
+```sh
+bp open review ./project --agy
+bp attach review
+bp msg review 'Review the latest change.'
+bp status --json
+```
+
+For a local interactive session use `bp run --name review agy`. Administrative
+commands and print mode, such as `bp run agy --print 'Summarize this folder'`,
+keep their native input, output and exit code. Use `bp onboard --cli agy` to
+choose Antigravity as a local coordinator. `bp api config agy` prints MCP setup.
+
+* A new managed agent receives the bp introduction through
+  `--prompt-interactive`. Use `--no-prompt` to start with an empty editor.
+  Native flags follow `--`, for example `bp open review ./project --agy -- --sandbox`.
+* To resume an existing conversation by UUID, use
+  `bp open review ./project --agy --thread <uuid>`. After bp has observed the
+  ID, `bp attach review` can reopen that conversation. A missing ID blocks
+  revival. A managed resume never guesses from the last conversation in a folder.
+* bp reads the [Antigravity status line](https://antigravity.google/docs/cli/statusline/)
+  through per-launch settings. It records the conversation ID, workspace,
+  model, effort, context and activity. An existing custom status line, explicit
+  `--settings` or disabled local observation leaves the user's configuration in
+  control and disables automatic observation for that launch.
+* Delivery needs an observed conversation and a recognized editor. Login,
+  confirmation screens, pending input, drafts and busy turns hold the queue.
+  With `--no-prompt`, enter the first message yourself to create the conversation.
+  Delivery verification uses the terminal. Aggregate token accounting and
+  transcript import are unavailable for agy.
+
 ## Known issues
 
 These are on `dev` and being fixed before the next release.
@@ -232,7 +267,7 @@ only what you choose.
 
 | Module | When enabled |
 |---|---|
-| `sessions` | your usual `claude`, `codex`, `opencode` and `hermes` commands start through bp in tmux, so agents survive a closed terminal; the daemon reopens the coordinator |
+| `sessions` | your usual `claude`, `codex`, `opencode`, `agy` and `hermes` commands start through bp in tmux, so agents survive a closed terminal; the daemon reopens the coordinator |
 | `bar` | tmux status bar with live agent state on the sessions bp opens |
 | `guard-hooks` | tool-call tripwire for Claude agents: an alert when an agent that recently received outside text touches secrets or canary files |
 | `compaction-hooks` | OpenCode and Hermes agents keep their bp identity and queued messages after a context compaction (needs `sessions`) |

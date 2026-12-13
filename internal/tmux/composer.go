@@ -237,6 +237,9 @@ func composerBox(pane string) (string, bool) {
 // other way round (status row ABOVE, no "-- INSERT --" footer at all); see
 // hermesComposerBox.
 func composerBoxAt(pane string) (string, int, bool) {
+	if agyPhase(pane) != "" {
+		return agyComposerBox(pane)
+	}
 	if box, top, ok := claudeComposerBoxAt(pane); ok {
 		return box, top, true
 	}
@@ -393,7 +396,7 @@ func claudeComposerCut(pane string) bool {
 // footerless readings above are Claude's, and Hermes draws a footerless box
 // of its own.
 func otherHarnessPane(pane string) bool {
-	return HermesPane(pane) || CodexPane(pane) || OpenCodePane(pane)
+	return HermesPane(pane) || CodexPane(pane) || OpenCodePane(pane) || agyPhase(pane) != ""
 }
 
 func isClaudeUsageLimitNoticeLine(line string) bool {

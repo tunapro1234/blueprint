@@ -355,7 +355,7 @@ func (a *app) planFleetUpdate(fleet book.Fleet, states map[string]book.State, op
 	})
 	report := fleetUpdateReport{Agents: make([]fleetUpdateRow, 0, len(names))}
 	if opts.clis || opts.all {
-		harnesses := []string{"claude", "codex", "opencode", "hermes"}
+		harnesses := []string{"claude", "codex", "opencode", "hermes", "agy"}
 		if len(opts.agents) > 0 {
 			selected := make(map[string]bool, len(opts.agents))
 			for _, name := range names {
@@ -364,7 +364,7 @@ func (a *app) planFleetUpdate(fleet book.Fleet, states map[string]book.State, op
 				}
 			}
 			harnesses = harnesses[:0]
-			for _, harness := range []string{"claude", "codex", "opencode", "hermes"} {
+			for _, harness := range []string{"claude", "codex", "opencode", "hermes", "agy"} {
 				if selected[harness] {
 					harnesses = append(harnesses, harness)
 				}
@@ -476,12 +476,15 @@ func fleetCLIName(agent book.Agent, state book.State) string {
 			return "claude"
 		case "codex", "codex-remote":
 			return "codex"
-		case "opencode", "hermes":
+		case "opencode", "hermes", "agy":
 			return state.Runtime.Runtime
 		}
 	}
 	if agent.Launch == nil {
 		return ""
+	}
+	if agent.Launch.Agy {
+		return "agy"
 	}
 	if agent.Launch.Hermes {
 		return "hermes"
@@ -523,7 +526,7 @@ func recordedModelEffort(agent book.Agent) (string, string) {
 }
 
 func supportsFleetModelLaunch(launch *bptmux.OpenOptions) bool {
-	return launch != nil && !launch.Hermes && !launch.OpenCode && (launch.Remote == "" || launch.Codex)
+	return launch != nil && !launch.Hermes && !launch.OpenCode && !launch.Agy && (launch.Remote == "" || launch.Codex)
 }
 
 func fleetModelMigrationMatches(agent book.Agent, runtime string) bool {
@@ -925,7 +928,7 @@ func (a *app) settleFleetLeftover(row *fleetUpdateRow, backend fleetUpdateBacken
 }
 
 func fleetRestartPaneMatches(opts bptmux.OpenOptions, command, pane string) bool {
-	if opts.Hermes || opts.OpenCode {
+	if opts.Hermes || opts.OpenCode || opts.Agy {
 		return false
 	}
 	if opts.Codex {

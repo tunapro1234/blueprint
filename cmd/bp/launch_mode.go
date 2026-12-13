@@ -40,11 +40,14 @@ var launchDroppedValue = map[string]bool{"--remote": true, "--settings": true, "
 // a later bp open --resume reproduces it (#25): the conversation id, and every
 // native flag with its value. Prompts and subcommands are not part of it.
 func nativeLaunch(harness string, args []string) *bptmux.OpenOptions {
-	if harness != "codex" && harness != "claude" && harness != "opencode" {
+	if harness != "codex" && harness != "claude" && harness != "opencode" && harness != "agy" {
 		return nil // OpenOptions cannot express other harnesses
 	}
-	opts := &bptmux.OpenOptions{Codex: harness == "codex", OpenCode: harness == "opencode"}
+	opts := &bptmux.OpenOptions{Codex: harness == "codex", OpenCode: harness == "opencode", Agy: harness == "agy"}
 	values, dropped := launchValueFlags[harness], launchDropped[harness]
+	if opts.Agy {
+		values = bptmux.AgyValueFlags
+	}
 	resumeNext := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -53,6 +56,17 @@ func nativeLaunch(harness string, args []string) *bptmux.OpenOptions {
 		}
 		name, _, inline := strings.Cut(arg, "=")
 		switch {
+		case opts.Agy && (name == "-c" || name == "--continue"):
+			continue
+		case opts.Agy && (name == "-i" || name == "--prompt-interactive" || name == "--conversation" || name == "--resume" || name == "-r"):
+			_, value, _ := strings.Cut(arg, "=")
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if name != "-i" && name != "--prompt-interactive" && launchThreadID.MatchString(value) {
+				opts.ResumeID = value
+			}
 		case harness == "claude" && (name == "--resume" || name == "-r"):
 			if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++

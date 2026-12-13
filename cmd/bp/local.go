@@ -23,11 +23,14 @@ import (
 )
 
 func localHarness(name string) bool {
-	return name == "codex" || name == "claude" || name == "opencode" || name == "hermes" || name == "custom"
+	return name == "codex" || name == "claude" || name == "opencode" || name == "agy" || name == "hermes" || name == "custom"
 }
 
 // Administrative and batch commands must retain their pipes and exit status.
 func batchCommand(harness string, args []string) bool {
+	if harness == "agy" {
+		return bptmux.AgyBatch(args)
+	}
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-v" || (harness == "claude" && (arg == "-p" || arg == "--print")) {
 			return true
@@ -171,7 +174,7 @@ options:
 		args = args[2:]
 	}
 	if len(args) == 0 || !localHarness(args[0]) {
-		return fmt.Errorf("usage: bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes> [arguments...]")
+		return fmt.Errorf("usage: bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes|agy> [arguments...]")
 	}
 	if adopt && !nameExplicit {
 		return fmt.Errorf("--adopt requires --name so the thread has an explicit destination")
@@ -283,6 +286,18 @@ options:
 			}
 			name = resumeGuard.name
 			args = append([]string{"claude"}, resolved...)
+		}
+	}
+	if args[0] == "agy" {
+		resumeThread = nativeLaunch("agy", args[1:]).ResumeID
+		if resumeThread != "" && !nameExplicit {
+			bindings, err := book.ThreadBindings(a.config.Agentbooks, resumeThread)
+			if err != nil {
+				return err
+			}
+			if len(bindings) > 0 {
+				return fmt.Errorf("agy conversation %s is registered to %s; use bp attach %s", resumeThread, bindings[0].Name, bindings[0].Name)
+			}
 		}
 	}
 	if adopt && resumeThread == "" {
@@ -431,12 +446,17 @@ func (a *app) localSession(args []string) error {
 // managedSession uses the same lifetime, observations and bar as bp run,
 // preserving the hierarchy already registered by bp open.
 func (a *app) managedSession(args []string) error {
-	if len(args) != 3 || (args[1] != "codex" && args[1] != "claude" && args[1] != "opencode") || !identity.ValidName(args[0]) {
+	if len(args) != 3 || (args[1] != "codex" && args[1] != "claude" && args[1] != "opencode" && args[1] != "agy") || !identity.ValidName(args[0]) {
 		return fmt.Errorf("invalid managed session")
 	}
-	extra, path, err := a.prepareLocalObservation(args[1], nil)
-	if err != nil {
-		return err
+	var extra []string
+	var path string
+	var err error
+	if args[1] != "agy" || !strings.Contains(args[2], "--settings") {
+		extra, path, err = a.prepareLocalObservation(args[1], nil)
+		if err != nil {
+			return err
+		}
 	}
 	command := args[2]
 	// Claude observes through its --settings layer (a SessionStart hook and the
@@ -474,8 +494,11 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 		return err
 	}
 	cwd = physicalPath(cwd)
-	if err := a.initLocalBook(); err != nil {
-		return err
+	serverAgy := managed && a.config.Legacy && args[1] == "agy"
+	if !serverAgy {
+		if err := a.initLocalBook(); err != nil {
+			return err
+		}
 	}
 	owner := exec.Command(a.tmux.Bin, "set-environment", "-t", "="+name, "BP_HOME", a.config.Home)
 	if output, err := owner.CombinedOutput(); err != nil {
@@ -507,6 +530,9 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 			localCWD = realCWD
 		}
 		local = &cache.LocalBinding{Path: args[2], PID: os.Getpid(), Harness: args[1], Home: nativeHome, CWD: localCWD}
+		if args[1] == "agy" {
+			local.Home = ""
+		}
 		if err := os.WriteFile(filepath.Join(filepath.Dir(args[2]), "pid"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 			return err
 		}
@@ -519,11 +545,11 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 	os.Unsetenv("BP_RUN_LIFETIME_UPDATE")
 	if managed {
 		reg.Role, reg.Parent = "", ""
-	} else if launch := nativeLaunch(args[1], args[4:]); launch != nil {
+	} else if launch := nativeLaunch(args[1], recordedSessionArgs(args)); launch != nil {
 		// bp open records its own launch; a bp run launch recorded nothing, so
 		// the next bp open --resume dropped model, effort and permission mode
 		// (#25). A fresh conversation keeps the id already on record.
-		if stored := fleet.Agents[name].Launch; launch.ResumeID == "" && stored != nil && stored.Codex == launch.Codex && !stored.Hermes && !stored.OpenCode {
+		if stored := fleet.Agents[name].Launch; launch.ResumeID == "" && stored != nil && stored.Codex == launch.Codex && !stored.Hermes && !stored.OpenCode && !stored.Agy && !launch.Agy {
 			launch.ResumeID, launch.Resume = stored.ResumeID, stored.Resume
 		}
 		reg.Launch = launch
@@ -532,6 +558,9 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 		return err
 	}
 	defer book.SetStatus(a.config.Agentbooks, name, "closed", "", book.Registration{}) // exec failure only
+	if serverAgy {
+		return execSession(name, args)
+	}
 	if err := a.configureLocalBar(name); err != nil {
 		return err
 	}
@@ -561,6 +590,10 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 	if err := a.tmux.SetOption(a.ctx, "="+name+":", "remain-on-exit", "on"); err != nil {
 		return err
 	}
+	return execSession(name, args)
+}
+
+func execSession(name string, args []string) error {
 	// A tmux server started from inside a Claude Code command passes that
 	// session's identity to every pane; the agent would inherit a foreign
 	// session id and run with transcript saving off.

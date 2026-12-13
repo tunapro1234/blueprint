@@ -71,9 +71,9 @@ bp uninstall [--purge [--yes]] [--dry-run] # remove what bp added; --purge also 
 bp onboard [--cli <command>] [--prepare] [-- arguments...]
 bp book [--json]              # configured books and coordinator
 bp config path|check           # settings file location / validation
-bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes> [arguments...]
-                              # bp open also accepts --opencode for managed sessions
-bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]
+bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes|agy> [arguments...]
+                              # bp open also accepts --opencode and --agy for managed sessions
+bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode|--agy] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]
 bp attach <agent> [--no-revive] # attach live or revive from its recorded launch
 bp attach <agent>@<server>      # delegate the same command to a registered remote
 bp schema export [<project-dir>] [--lead <agent>]
@@ -1539,7 +1539,7 @@ func unverifiedCause(err error) string {
 
 func (a *app) open(args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]")
+		return fmt.Errorf("usage: bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode|--agy] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]")
 	}
 	name, dir := args[0], args[1]
 	if err := book.RequireUnarchived(a.config.Agentbooks, name); err != nil {
@@ -1563,6 +1563,9 @@ func (a *app) open(args []string) error {
 	stored, _ := book.LoadFleet(book.Paths(a.config.Agentbooks))
 	if launch := stored.Agents[name].Launch; launch != nil {
 		opts = *launch
+		if opts.Agy && opts.ResumeID == "" {
+			opts.ResumeID = book.AgyConversation(stored.Agents[name])
+		}
 		opts.Legacy = a.config.Legacy
 		opts.Resume = opts.ResumeID != ""
 	}
@@ -1587,20 +1590,22 @@ func (a *app) open(args []string) error {
 			opts.ResumeID = ""
 			opts.Resume = false
 			freshRequested = true
-		case "--codex", "--claude", "--hermes", "--opencode":
+		case "--codex", "--claude", "--hermes", "--opencode", "--agy":
 			if harness != "" && harness != arg {
 				return fmt.Errorf("choose one harness")
 			}
 			harness = arg
-			changed := opts.Codex != (arg == "--codex") || opts.Hermes != (arg == "--hermes") || opts.OpenCode != (arg == "--opencode")
+			changed := "--"+launchHarnessName(opts) != arg
 			if changed {
 				if !threadExplicit {
 					opts.ResumeID = ""
 				}
 				opts.Resume = resumeRequested
 				opts.Remote, opts.NoSandbox, opts.Args = "", false, nil
+				opts.ClaudeAccount, opts.ClaudeConfigDir = "", ""
 			}
 			opts.Codex, opts.Hermes, opts.OpenCode = arg == "--codex", arg == "--hermes", arg == "--opencode"
+			opts.Agy = arg == "--agy"
 			if !opts.Codex {
 				opts.Remote, opts.NoSandbox = "", false
 			}
@@ -1804,7 +1809,7 @@ func (a *app) open(args []string) error {
 			fmt.Fprintln(a.out, hint)
 		}
 	}
-	if !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.Resume {
+	if opts.IsClaude() && opts.Resume {
 		path, err := bptmux.ResolveSessionPath(opts.ProjectsRoot(), dir, name, opts.ResumeID)
 		if err != nil {
 			return err
@@ -1884,13 +1889,8 @@ func (a *app) open(args []string) error {
 	// uses: runtime observation, the exit report and the bp bar come with it
 	// (#10, #13). Remote Codex cannot be observed locally; Hermes has its own
 	// readiness contract and no observation layer.
-	managedHarness := "claude"
-	if opts.Codex {
-		managedHarness = "codex"
-	} else if opts.OpenCode {
-		managedHarness = "opencode"
-	}
-	if !a.config.Legacy && !opts.Hermes && opts.Remote == "" {
+	managedHarness := launchHarnessName(opts)
+	if (!a.config.Legacy || opts.Agy) && !opts.Hermes && opts.Remote == "" {
 		self, err := os.Executable()
 		if err != nil {
 			return err
@@ -1921,7 +1921,7 @@ func (a *app) open(args []string) error {
 			opts.ResumeID = bpcache.CodexID(path)
 		}
 	}
-	if !opts.Codex && !opts.Hermes && !opts.OpenCode && opts.ResumeID == "" {
+	if opts.IsClaude() && opts.ResumeID == "" {
 		if process, err := a.tmux.PaneProcess(a.ctx, name); err == nil {
 			if id, err := bptmux.ClaudeProcessSession(process.PID, dir); err == nil && id != "" {
 				if _, err := bptmux.ResolveSessionPath(bptmux.ClaudeProjectsRootFor(process.PID), dir, name, id); err == nil {
@@ -1967,6 +1967,8 @@ func launchHarnessName(opts bptmux.OpenOptions) string {
 		return "hermes"
 	case opts.OpenCode:
 		return "opencode"
+	case opts.Agy:
+		return "agy"
 	}
 	return "claude"
 }

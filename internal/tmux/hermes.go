@@ -352,6 +352,9 @@ func IsAgentPane(cmd, pane string) bool {
 	if IsAgentCommand(cmd) {
 		return true
 	}
+	if cmd == "agy" {
+		return true
+	}
 	if IsHermesCommand(cmd) && HermesPane(pane) {
 		return true
 	}

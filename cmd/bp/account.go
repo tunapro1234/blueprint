@@ -20,7 +20,9 @@ import (
 	bptmux "blueprint/internal/tmux"
 )
 
-const accountUsage = `usage:
+const accountUsage = nativeAccountUsage + `
+
+Claude accounts:
   bp account add [--slot N] [--alias A] [--login EMAIL]
   bp account list [--json] [--refresh]
   bp account status [--json]
@@ -114,6 +116,9 @@ var newAccountManager = func(config bpconfig.Config) *claudeacct.Manager {
 }
 
 func (a *app) account(args []string) error {
+	if len(args) > 0 && (args[0] == "agy" || args[0] == "codex") {
+		return a.nativeAccount(args[0], args[1:])
+	}
 	if accountGOOS == "darwin" {
 		return errors.New("bp account is not supported on macOS: Claude Code keeps its login in the Keychain there, not in a credentials file")
 	}

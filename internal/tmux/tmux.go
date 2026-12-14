@@ -2966,13 +2966,17 @@ func (c *Client) recoverTrailingNewlines(ctx context.Context, target, session, w
 // OpenOptions records how to reopen an agent. Model, effort and service tier
 // remain owned by Codex's persisted thread and configuration, never bp defaults.
 type OpenOptions struct {
-	Resume    bool   `json:"resume,omitempty"`
-	ResumeID  string `json:"resumeId,omitempty"`
-	Codex     bool   `json:"codex,omitempty"`
-	Remote    string `json:"remote,omitempty"`
-	Hermes    bool   `json:"hermes,omitempty"`
-	OpenCode  bool   `json:"opencode,omitempty"`
-	Agy       bool   `json:"agy,omitempty"`
+	Resume        bool   `json:"resume,omitempty"`
+	ResumeID      string `json:"resumeId,omitempty"`
+	Codex         bool   `json:"codex,omitempty"`
+	Remote        string `json:"remote,omitempty"`
+	Hermes        bool   `json:"hermes,omitempty"`
+	OpenCode      bool   `json:"opencode,omitempty"`
+	Agy           bool   `json:"agy,omitempty"`
+	NativeAccount int    `json:"nativeAccount,omitempty"`
+	// NativeEnv is assembled and shell-quoted at launch. Never accept
+	// environment assignments from a stored agentbook.
+	NativeEnv string `json:"-"`
 	NoSandbox bool   `json:"noSandbox,omitempty"`
 	// Args are the native CLI flags the agent was launched with (model,
 	// reasoning effort, --search, --yolo, …). They are recorded so a revive or
@@ -3607,6 +3611,9 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 	// aliases and functions explicitly while retaining any leading assignment.
 	if opts.Launcher == "" {
 		command = bypassShellAliases(command, bin)
+		if opts.Codex && opts.NativeEnv != "" {
+			command = strings.TrimSpace(opts.NativeEnv) + " " + command
+		}
 	}
 	if opts.Launcher != "" {
 		command = "exec " + opts.Launcher + " " + shellQuote(command)

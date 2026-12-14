@@ -125,6 +125,7 @@ func (a *app) initLocalBook() error {
 
 func (a *app) localRun(args []string) error {
 	name, parent, role := "", "", ""
+	accountSelector := ""
 	nameExplicit, adopt, allowCodex := false, false, false
 	lifetime := book.LifetimePersistent
 	if a.config.Lifecycle.EphemeralDefault {
@@ -137,6 +138,11 @@ func (a *app) localRun(args []string) error {
 options:
 	for len(args) > 0 {
 		switch args[0] {
+		case "--account":
+			if len(args) < 2 || args[1] == "" || accountSelector != "" {
+				return fmt.Errorf("--account requires one account selector")
+			}
+			accountSelector = args[1]
 		case "--name":
 			if len(args) < 2 {
 				return fmt.Errorf("--name requires an agent name")
@@ -174,13 +180,39 @@ options:
 		args = args[2:]
 	}
 	if len(args) == 0 || !localHarness(args[0]) {
-		return fmt.Errorf("usage: bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes|agy> [arguments...]")
+		return fmt.Errorf("usage: bp run [--account N|default] [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes|agy> [arguments...]")
 	}
 	if adopt && !nameExplicit {
 		return fmt.Errorf("--adopt requires --name so the thread has an explicit destination")
 	}
 	if args[0] == "codex" && a.config.CodexDisabled() && !allowCodex {
 		return codexDisabledError("bp run codex")
+	}
+	slot := 0
+	var profiles nativeProfiles
+	if args[0] == "codex" || args[0] == "agy" {
+		var err error
+		profiles, err = a.nativeProfiles(args[0])
+		if err != nil {
+			return err
+		}
+		remote := args[0] == "codex" && parseCodexResume(args[1:]).remote
+		launch := nativeLaunch(args[0], args[1:])
+		pin, err := a.nativeThreadSlot(args[0], launch.ResumeID)
+		if err != nil {
+			return err
+		}
+		slot, err = profiles.resolve(accountSelector, pin, remote)
+		if err != nil {
+			return err
+		}
+		restore, err := profiles.enter(slot, a.config.Home)
+		if err != nil {
+			return err
+		}
+		defer restore()
+	} else if accountSelector != "" {
+		return fmt.Errorf("bp run --account supports agy and codex")
 	}
 	programName := args[0]
 	if programName == "custom" {
@@ -418,6 +450,9 @@ options:
 			argv = append(argv, "-e", key+"="+value)
 		}
 	}
+	if slot != 0 {
+		command[0] = "env BP_NATIVE_SLOT=" + strconv.Itoa(slot) + profiles.prefix(slot)
+	}
 	argv = append(argv, "exec "+strings.Join(command, " "))
 	fmt.Fprintf(a.out, "bp: %s — messages: bp msg %s <text>\n", name, name)
 	cmd := exec.Command(a.tmux.Bin, argv...)
@@ -543,13 +578,23 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 	os.Unsetenv("BP_RUN_ROLE")
 	os.Unsetenv("BP_RUN_LIFETIME")
 	os.Unsetenv("BP_RUN_LIFETIME_UPDATE")
+	slot := os.Getenv("BP_NATIVE_SLOT")
+	os.Unsetenv("BP_NATIVE_SLOT")
 	if managed {
 		reg.Role, reg.Parent = "", ""
 	} else if launch := nativeLaunch(args[1], recordedSessionArgs(args)); launch != nil {
+		if (launch.Codex || launch.Agy) && slot != "" {
+			launch.NativeAccount, err = nativeSlot(slot)
+			if err != nil {
+				return err
+			}
+		}
 		// bp open records its own launch; a bp run launch recorded nothing, so
 		// the next bp open --resume dropped model, effort and permission mode
 		// (#25). A fresh conversation keeps the id already on record.
-		if stored := fleet.Agents[name].Launch; launch.ResumeID == "" && stored != nil && stored.Codex == launch.Codex && !stored.Hermes && !stored.OpenCode && !stored.Agy && !launch.Agy {
+		stored := fleet.Agents[name].Launch
+		if launch.ResumeID == "" && stored != nil && !launch.Agy && (launch.Codex || launch.IsClaude()) &&
+			launchHarnessName(*stored) == args[1] && max(1, stored.NativeAccount) == max(1, launch.NativeAccount) {
 			launch.ResumeID, launch.Resume = stored.ResumeID, stored.Resume
 		}
 		reg.Launch = launch

@@ -49,6 +49,17 @@ for line in sys.stdin:
 FAKE_TUI = r'''package main
 import("os"; "os/exec"; "fmt"; "encoding/json"; "time"; "strings"; "syscall"; "path/filepath")
 func main() {
+ if path:=os.Getenv("BP_FAKE_PROFILE");path!="" {
+  home:=os.Getenv("HOME")
+  if filepath.Base(os.Args[0])=="codex"{home=os.Getenv("CODEX_HOME")}
+  if len(os.Args)>1 && os.Args[1]=="login"{
+   marker:=filepath.Join(home,"signed-in")
+   if len(os.Args)==2{if err:=os.WriteFile(marker,[]byte("ok"),0600);err!=nil{panic(err)}}
+   if _,err:=os.Stat(marker);err!=nil{os.Exit(1)}
+   return
+  }
+  if err:=os.WriteFile(path,[]byte(home),0600);err!=nil{panic(err)}
+ }
  if path:=os.Getenv("BP_FAKE_NATIVE_ARGS");path!="" {b,_:=json.Marshal(os.Args[1:]);if e:=os.WriteFile(path,b,0600);e!=nil{panic(e)}}
  if path:=os.Getenv("BP_FAKE_NATIVE_ENV");path!="" {b,_:=json.Marshal(os.Environ());if e:=os.WriteFile(path,b,0600);e!=nil{panic(e)}}
  if thread:=os.Getenv("BP_FAKE_PICKER_THREAD");thread!="" {
@@ -284,7 +295,7 @@ class LocalCLITest(unittest.TestCase):
             (self.bin / cli).chmod(0o755)
         self.env = dict(os.environ, BP_NO_UPDATE_CHECK="1", HOME=str(self.root), BP_HOME=str(self.root / ".blueprint"),
                         USER="test-user", LOGNAME="test-user", SUDO_USER="", PATH=str(self.bin) + os.pathsep + os.environ["PATH"], TERM="xterm-256color", SHELL="/bin/bash")
-        for key in ["TMUX", "TMUX_PANE", "BP_SESSION", "AGENT", "AGENTBOOK", "ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID"]:
+        for key in ["BP_CODEX_BASE_HOME", "BP_AGY_BASE_HOME", "BP_NATIVE_SLOT", "TMUX", "TMUX_PANE", "BP_SESSION", "AGENT", "AGENTBOOK", "ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID"]:
             self.env.pop(key, None)
         # Scrub leaked harness vars inherited from a parent shell or a polluted
         # tmux server. BP_FAKE_* steer the fake TUI, so a stale path from an
@@ -323,11 +334,11 @@ class LocalCLITest(unittest.TestCase):
                     raise
                 time.sleep(0.1)
 
-    def start(self, cli, name=None):
+    def start(self, cli, name=None, *options):
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(self.root)
-            os.execve(self.binary, [self.binary, "run", "--name", name or cli + "-test", cli], self.env)
+            os.execve(self.binary, [self.binary, "run", "--name", name or cli + "-test", *options, cli], self.env)
         self.children.append((pid, fd))
         self.read_until(fd, b"FAKE_READY")
         return fd
@@ -783,6 +794,63 @@ class LocalCLITest(unittest.TestCase):
                 return
             time.sleep(.15)
         self.fail(self.agy_bp("status") + self.agy_bp("q"))
+
+    def test_codex_profile_selection(self):
+        code = self.root / "custom codex"
+        code.mkdir()
+        self.env["CODEX_HOME"] = str(code)
+        fake = self.bin / "codex"
+        fake.write_text("""#!/bin/sh
+set -eu
+test "$1" = login
+if [ "$#" = 1 ]; then
+  touch "$CODEX_HOME/verified"
+else
+  test "$2" = status
+  test -f "$CODEX_HOME/verified"
+  echo "$CODEX_HOME"
+fi
+""")
+        for slot in ("1", "2"):
+            self.agy_bp("account", "codex", "login", slot)
+        self.agy_bp("account", "codex", "switch", "2")
+        selected = self.agy_bp("run", "codex", "login", "status").strip()
+        self.assertNotEqual(Path(selected), code)
+        self.assertTrue((Path(selected) / "verified").exists())
+        override = self.agy_bp("run", "--account", "default", "codex", "login", "status")
+        self.assertEqual(Path(override.strip()), code)
+        self.assertEqual(self.agy_bp("run", "codex", "login", "status").strip(), selected)
+        self.agy_bp("account", "codex", "switch", "1")
+        self.assertEqual(Path(self.agy_bp("run", "codex", "login", "status").strip()), code)
+
+    def test_agy_account_switch_and_resume(self):
+        self.agy_fixture()
+        profile = self.root / "selected"
+        self.env.update(BP_FAKE_PROFILE=str(profile))
+        self.agy_bp("onboard", "--cli", "agy", "--prepare")
+        for slot in ("1", "2"):
+            self.agy_bp("account", "agy", "login", slot)
+        self.agy_bp("account", "agy", "switch", "2")
+        self.start("agy", "lab-agy", "--persistent")
+        second = Path(profile.read_text())
+        self.assertNotEqual(second, self.root)
+        self.assertTrue((second / "signed-in").exists())
+        self.agy_bp("account", "agy", "switch", "1")
+        self.assertTrue(self.alive("lab-agy"))
+        self.assertEqual(Path(profile.read_text()), second)
+        self.agy_bp("close", "lab-agy")
+        self.wait_closed("lab-agy")
+        bad = subprocess.run([self.binary, "open", "lab-agy", str(self.root), "--resume",
+                              "--account", "1"], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("belongs to account 2", bad.stderr + bad.stdout)
+        profile.write_text("")
+        self.agy_bp("open", "lab-agy", str(self.root), "--resume")
+        self.assertEqual(Path(profile.read_text()), second)
+        self.agy_bp("close", "lab-agy")
+        self.agy_bp("open", "lab-agy", str(self.root), "--agy", "--fresh", "--rebind")
+        self.assertEqual(Path(profile.read_text()), self.root)
+        self.agy_bp("close", "lab-agy")
 
     def test_agy_queue_and_revival(self):
         self.agy_fixture()

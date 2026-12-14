@@ -137,6 +137,42 @@ choose Antigravity as a local coordinator. `bp api config agy` prints MCP setup.
   Delivery verification uses the terminal. Aggregate token accounting and
   transcript import are unavailable for agy.
 
+## Antigravity and Codex accounts
+
+Slot 1 (also called `default`) uses the CLI's original home. Sign in once
+per additional slot with the native login flow. A successful login leaves
+the selection unchanged until you switch.
+
+```sh
+bp account agy list
+bp account agy login 1 --no-browser
+bp account agy login 2 --no-browser
+bp account agy switch 2 --dry-run
+bp account agy switch 2
+bp account codex list --json
+bp account codex switch 1
+```
+
+Use `bp account codex login 2 --device-auth` to add a second Codex login.
+Omit the login flags for a local browser. `add N` reserves an empty profile
+without starting login. `list` marks the selected slot with an asterisk.
+`switch` requires a successful native login status check. Each CLI has its
+own selection per Unix user and bp installation, independent of the Claude
+accounts module.
+
+* New launches use the selected slot. Override one launch with
+  `bp open review ./project --agy --account 1` or `bp run --account 1 agy`.
+  The same options work for local Codex. Remote Codex uses server credentials.
+* Running agents retain their account. `bp attach` and `bp open --resume`
+  use the conversation's recorded slot. Older records use slot 1. Use a new
+  agent name for a different account and conversation.
+* Additional profiles live under `stateDir/native-accounts/<uid>/<cli>/<N>`.
+  Codex uses a separate `CODEX_HOME`. Antigravity uses a separate `HOME` and
+  file token storage, so its tools also see a different home directory.
+  Settings and history are separate. Protect this directory as login data.
+  bp records a slot number in the agentbook. The native CLIs handle login
+  and refresh. Direct CLI calls outside bp retain their usual environment.
+
 ## Known issues
 
 These are on `dev` and being fixed before the next release.

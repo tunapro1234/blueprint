@@ -968,6 +968,17 @@ func (a *app) managedFleetLaunch(name string, opts bptmux.OpenOptions) (bptmux.O
 	if err := a.applyLaunchAccount(effectiveLaunchAccount(fleet, name, "", ""), &opts); err != nil {
 		return opts, err
 	}
+	if opts.Codex && opts.Remote == "" {
+		profiles, err := a.nativeProfiles("codex")
+		if err != nil {
+			return opts, err
+		}
+		n := max(1, opts.NativeAccount)
+		if err := profiles.check(n, false); err != nil {
+			return opts, err
+		}
+		opts.NativeEnv = profiles.prefix(n)
+	}
 	if a.config.Legacy || opts.Hermes || opts.Remote != "" {
 		return opts, nil
 	}
@@ -979,7 +990,7 @@ func (a *app) managedFleetLaunch(name string, opts bptmux.OpenOptions) (bptmux.O
 	if opts.Codex {
 		harness = "codex"
 	}
-	opts.Launcher = managedLauncherEnv(a.config.Home)
+	opts.Launcher = managedLauncherEnv(a.config.Home) + opts.NativeEnv
 	opts.Launcher += " " + quoteShell(self) + " _open-session " + quoteShell(name) + " " + harness
 	return opts, nil
 }

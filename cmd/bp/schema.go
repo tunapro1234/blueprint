@@ -541,7 +541,7 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = temporary.Close()
 		return err
 	}
-	if _, err := temporary.Write(data); err == nil {
+	if _, err = temporary.Write(data); err == nil {
 		err = temporary.Sync()
 	}
 	if closeErr := temporary.Close(); err == nil {

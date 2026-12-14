@@ -71,7 +71,7 @@ bp uninstall [--purge [--yes]] [--dry-run] # remove what bp added; --purge also 
 bp onboard [--cli <command>] [--prepare] [-- arguments...]
 bp book [--json]              # configured books and coordinator
 bp config path|check           # settings file location / validation
-bp run [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes|agy> [arguments...]
+bp run [--account N|default] [--name <name>] [--parent <name>] [--role <text>] [--ephemeral|--persistent] [--adopt] [--allow-codex] <codex|claude|opencode|hermes|agy> [arguments...]
                               # bp open also accepts --opencode and --agy for managed sessions
 bp open <name> <directory> [--ephemeral] [--worktree <topic>] [--parent <name>] [--role <text>] [--resume|--fresh] [--codex|--claude|--hermes|--opencode|--agy] [--allow-codex] [--remote unix://] [--thread <id>] [--rebind] [--adopt] [--no-sandbox] [--no-prompt] [--account <N|email|alias|default>] [-- <native flags>]
 bp attach <agent> [--no-revive] # attach live or revive from its recorded launch
@@ -132,6 +132,7 @@ bp tokens --fleet [--since 7d] [--per-seat-usd N [--seats M]] [--json]
 bp tokens collect | bp tokens gc
 bp monitor [usage|cost|agents|projects|services|radar]
 bp policy status|override <hours>
+bp account <agy|codex> list [--json] | add N | login N | switch N [--dry-run]
 bp account add [--slot N] [--alias A] | list [--json] [--refresh] | status [--json]
 bp account switch [N|email|alias] [--strategy best|next-available] [--dry-run]
 bp account remove N | alias N A|--unset | disable N | enable N
@@ -1603,6 +1604,7 @@ func (a *app) open(args []string) error {
 				opts.Resume = resumeRequested
 				opts.Remote, opts.NoSandbox, opts.Args = "", false, nil
 				opts.ClaudeAccount, opts.ClaudeConfigDir = "", ""
+				opts.NativeAccount = 0
 			}
 			opts.Codex, opts.Hermes, opts.OpenCode = arg == "--codex", arg == "--hermes", arg == "--opencode"
 			opts.Agy = arg == "--agy"
@@ -1652,8 +1654,8 @@ func (a *app) open(args []string) error {
 			reg.Parent = args[index+1]
 			index++
 		case "--account":
-			if index+1 >= len(args) {
-				return fmt.Errorf("--account requires a Claude account (slot number, email, alias or default)")
+			if index+1 >= len(args) || args[index+1] == "" || accountSelector != "" {
+				return fmt.Errorf("--account requires one account selector")
 			}
 			accountSelector = args[index+1]
 			index++
@@ -1698,9 +1700,30 @@ func (a *app) open(args []string) error {
 		return err
 	}
 	accountBindingValue := ""
-	if accountSelector != "" {
+	var codexHome string
+	if opts.Agy || opts.Codex {
+		profiles, err := a.nativeProfiles(launchHarnessName(opts))
+		if err != nil {
+			return err
+		}
+		pin, err := a.nativeThreadSlot(profiles.cli, opts.ResumeID)
+		if err != nil {
+			return err
+		}
+		if previous := stored.Agents[name].Launch; pin == 0 && opts.Resume && previous != nil && launchHarnessName(*previous) == profiles.cli {
+			pin = max(1, previous.NativeAccount)
+		}
+		opts.NativeAccount, err = profiles.resolve(accountSelector, pin, opts.Remote != "")
+		if err != nil {
+			return err
+		}
+		opts.NativeEnv = profiles.prefix(opts.NativeAccount)
+		if opts.Codex {
+			codexHome = profiles.home(opts.NativeAccount)
+		}
+	} else if accountSelector != "" {
 		if launchHarnessName(opts) != "claude" {
-			return fmt.Errorf("--account binds a Claude account; %s is opened as %s", name, launchHarnessName(opts))
+			return fmt.Errorf("--account is unsupported for %s", launchHarnessName(opts))
 		}
 		if accountGOOS == "darwin" || a.config.StateDir == "" {
 			return fmt.Errorf("--account needs bp account support (Linux and a bp state directory)")
@@ -1758,6 +1781,9 @@ func (a *app) open(args []string) error {
 		// unreadable pane leaves this exactly as it was.
 		pane, _ := a.tmux.Capture(a.ctx, name)
 		if perr != nil || bptmux.IsAgentPane(process.Command, pane) {
+			if opts.NativeEnv != "" && accountSelector != "" {
+				return fmt.Errorf("%s is already open, cannot change its account while running", name)
+			}
 			a.applyOpenBar(name)
 			if accountBindingValue != "" {
 				if err := book.SetClaudeAccount(a.config.Agentbooks, name, accountBindingValue); err != nil {
@@ -1821,7 +1847,7 @@ func (a *app) open(args []string) error {
 		opts.NoPrompt = true
 	}
 	if opts.Codex && opts.Resume {
-		path, ok := bpcache.CodexPath(bptmux.CodexProcessInfo(0).Home, dir, opts.ResumeID)
+		path, ok := bpcache.CodexPath(codexHome, dir, opts.ResumeID)
 		if !ok {
 			return fmt.Errorf("no matching Codex thread for %s; refusing to open a different conversation", name)
 		}
@@ -1886,7 +1912,7 @@ func (a *app) open(args []string) error {
 	}
 	previousRollout := ""
 	if opts.Codex && !opts.Resume {
-		previousRollout, _ = bpcache.CodexPath(bptmux.CodexProcessInfo(0).Home, dir, "")
+		previousRollout, _ = bpcache.CodexPath(codexHome, dir, "")
 	}
 	// Claude and local Codex both start under the managed launcher bp run
 	// uses: runtime observation, the exit report and the bp bar come with it
@@ -1898,7 +1924,7 @@ func (a *app) open(args []string) error {
 		if err != nil {
 			return err
 		}
-		opts.Launcher = managedLauncherEnv(a.config.Home)
+		opts.Launcher = managedLauncherEnv(a.config.Home) + opts.NativeEnv
 		opts.Launcher += " " + quoteShell(self) + " _open-session " + quoteShell(name) + " " + managedHarness
 	}
 	opts.RemoteControl = a.config.RemoteControlOnOpen
@@ -1920,7 +1946,7 @@ func (a *app) open(args []string) error {
 	// and is the one place every bp open passes through (#13).
 	a.applyOpenBar(name)
 	if opts.Codex && !opts.Resume {
-		if path, ok := bpcache.CodexPath(bptmux.CodexProcessInfo(0).Home, dir, ""); ok && path != previousRollout {
+		if path, ok := bpcache.CodexPath(codexHome, dir, ""); ok && path != previousRollout {
 			opts.ResumeID = bpcache.CodexID(path)
 		}
 	}

@@ -131,6 +131,10 @@ choose Antigravity as a local coordinator. `bp api config agy` prints MCP setup.
   `neon high`). The token count
   is estimated from the reported percentage and window size. Use
   `bp status --json` for the unrounded window size.
+  Unless `altScreenMode` is explicitly set in
+  `~/.gemini/antigravity-cli/settings.json`, managed `agy` launches default to
+  `"altScreenMode": "always"` so mouse-wheel scrolling stays inside the TUI
+  like Codex and Claude instead of entering tmux copy-mode.
   An existing custom status line, explicit
   `--settings` or disabled local observation leaves the user's configuration in
   control and disables automatic observation for that launch.

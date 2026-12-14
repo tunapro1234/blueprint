@@ -22,16 +22,29 @@ func agyObservationArgs(args []string, command, path string) ([]string, string, 
 		}
 	}
 	home, _ := userhome.Dir()
+	var s map[string]json.RawMessage
 	data, err := os.ReadFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"))
 	if err == nil {
-		var s map[string]json.RawMessage
 		if json.Unmarshal(data, &s) != nil || s["statusLine"] != nil {
 			return args, "", nil
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, "", err
 	}
-	settings, _ := json.Marshal(map[string]any{"statusLine": map[string]any{"type": "command", "stack_with_default": true, "command": command}})
+	layer := map[string]any{
+		"statusLine": map[string]any{
+			"type":               "command",
+			"stack_with_default": true,
+			"command":            command,
+		},
+	}
+	// Default managed tmux sessions to alt-screen mode so agy enables SGR
+	// mouse-wheel scrolling like Codex/Claude instead of tmux copy-mode,
+	// unless the user explicitly configured altScreenMode.
+	if s["altScreenMode"] == nil {
+		layer["altScreenMode"] = "always"
+	}
+	settings, _ := json.Marshal(layer)
 	settingsPath := filepath.Join(filepath.Dir(path), "settings.json")
 	if err := os.WriteFile(settingsPath, settings, 0600); err != nil {
 		return nil, "", err

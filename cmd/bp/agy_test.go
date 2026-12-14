@@ -63,6 +63,26 @@ func TestAgyObservation(t *testing.T) {
 	if err != nil || stat.Mode().Perm() != 0600 {
 		t.Fatal(stat, err)
 	}
+	rawSettings, err := os.ReadFile(args[1])
+	if err != nil || !strings.Contains(string(rawSettings), `"altScreenMode":"always"`) {
+		t.Fatalf("expected default altScreenMode=always, got %q err=%v", string(rawSettings), err)
+	}
+	// Explicit user altScreenMode must be preserved instead of overridden.
+	userCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(userCfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userCfgDir, "settings.json"), []byte(`{"altScreenMode":"never"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	argsKeep, obsKeep, err := agyObservationArgs([]string{"--sandbox"}, "bp _observe test agy", path)
+	if err != nil || obsKeep != path || len(argsKeep) != 3 {
+		t.Fatal(argsKeep, obsKeep, err)
+	}
+	rawKeep, err := os.ReadFile(argsKeep[1])
+	if err != nil || strings.Contains(string(rawKeep), "altScreenMode") {
+		t.Fatalf("user altScreenMode was overridden: %q err=%v", string(rawKeep), err)
+	}
 	got := recordedSessionArgs(append([]string{"lab-test", "agy", path, "/bin/agy"}, args...))
 	if !reflect.DeepEqual(got, []string{"--sandbox"}) {
 		t.Fatal(got)

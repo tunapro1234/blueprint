@@ -100,7 +100,8 @@ func agyPhase(pane string) string {
 // The status callback knows about pending sends and permission requests,
 // but not unsent keyboard input. Require a complete bounded editor too.
 func agyComposerBox(pane string) (string, int, bool) {
-	if agyPhase(pane) == "" || AgyBlock(pane) != "" {
+	phase := agyPhase(pane)
+	if phase == "" || AgyBlock(pane) != "" {
 		return "", -1, false
 	}
 	rows := strings.Split(strings.TrimRight(pane, " \r\t\n"), "\n")
@@ -112,10 +113,19 @@ func agyComposerBox(pane string) (string, int, bool) {
 			break
 		}
 		lower := strings.ToLower(raw)
-		if strings.Contains(lower, "esc") || strings.Contains(lower, "enter to") || strings.Contains(lower, "approve") || strings.Contains(lower, "allow once") {
+		if strings.Contains(lower, "enter to") || strings.Contains(lower, "approve") || strings.Contains(lower, "allow once") {
 			return "", -1, false
 		}
-		if raw != "" && !strings.HasPrefix(raw, "? for shortcuts") && !strings.Contains(raw, " · ") {
+		// While agy is generating a turn right after submit, its normal footer
+		// switches from "? for shortcuts" to "esc to cancel" (optionally
+		// prefixed by "-- INSERT --"). Allow only that working footer so
+		// post-submit verification can confirm the composer cleared, while
+		// idle/blocked dialogs mentioning Esc stay rejected.
+		workingCancel := phase == "working" && (strings.HasPrefix(lower, "esc to cancel") || strings.HasPrefix(lower, "-- insert -- esc to cancel"))
+		if strings.Contains(lower, "esc") && !workingCancel {
+			return "", -1, false
+		}
+		if raw != "" && !strings.HasPrefix(raw, "? for shortcuts") && !strings.Contains(raw, " · ") && !workingCancel {
 			return "", -1, false
 		}
 	}

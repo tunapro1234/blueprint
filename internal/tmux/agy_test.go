@@ -59,10 +59,18 @@ func TestAgyGuards(t *testing.T) {
 	if !Busy(strings.Replace(idle, "idle", "working", 1)) || !Dialog(strings.Replace(idle, "idle", "blocked", 1)) {
 		t.Fatal("busy or blocked state")
 	}
-	for _, s := range []string{"", "> \nbp agy · idle", "Select login method:\n" + idle, idle + "Allow?", strings.Replace(idle, "? for shortcuts", "Enter to approve · Esc", 1), strings.Replace(idle, "────────────────────", "───", 1), strings.Replace(idle, "> ", "! ", 1), "bp agy · idle\n$ ls", strings.Replace(idle, "idle", "working", 1)} {
+	for _, s := range []string{"", "> \nbp agy · idle", "Select login method:\n" + idle, idle + "Allow?", strings.Replace(idle, "? for shortcuts", "Enter to approve · Esc", 1), strings.Replace(idle, "? for shortcuts", "-- INSERT -- esc to cancel   Gemini 4 Neon · high", 1), strings.Replace(idle, "────────────────────", "───", 1), strings.Replace(idle, "> ", "! ", 1), "bp agy · idle\n$ ls", strings.Replace(idle, "idle", "working", 1)} {
 		if AgyReady(s) {
 			t.Fatalf("unsafe editor: %q", s)
 		}
+	}
+	workingCancel := "⣯ Generating...\n────────────────────\n>\n────────────────────\n-- INSERT -- esc to cancel   Gemini 4 Neon · high\nbp agy · working\n"
+	if box, _, ok := agyComposerBox(workingCancel); !ok || box != "" {
+		t.Fatalf("working cancel footer should leave cleared composer readable: ok=%v box=%q", ok, box)
+	}
+	workingDialog := strings.Replace(workingCancel, "-- INSERT -- esc to cancel", "esc to cancel · enter to confirm", 1)
+	if _, _, ok := agyComposerBox(workingDialog); ok {
+		t.Fatalf("working dialog with enter-to-confirm must remain unreadable")
 	}
 }
 
@@ -88,6 +96,7 @@ func TestAgySendTransitions(t *testing.T) {
 		{"stale frame after enter", "", "idle", "held", 1, 1, ErrUnverified},
 		{"lost status after enter", "", "idle", "unknown", 1, 1, ErrUnverified},
 		{"active after enter", "", "idle", "working", 1, 1, nil},
+		{"active after enter with esc to cancel footer", "", "idle", "working-cancel", 1, 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pastes, enters int
@@ -134,9 +143,13 @@ func TestAgySendTransitions(t *testing.T) {
 							draft = ""
 						}
 					}
+					footer := "? for shortcuts"
 					switch phase {
 					case "unknown":
 						return []byte("repainting"), nil
+					case "working-cancel":
+						phase = "working"
+						footer = "-- INSERT -- esc to cancel   Gemini 4 Neon · high"
 					case "held", "cleared", "shell", "newpid":
 						phase = "idle"
 					case "spacing":
@@ -146,7 +159,7 @@ func TestAgySendTransitions(t *testing.T) {
 						phase = "idle"
 						draft += " by user"
 					}
-					return []byte("Antigravity CLI\nready\n────────────────────\n> " + draft + "\n────────────────────\n? for shortcuts\nbp agy · " + phase + "\n"), nil
+					return []byte("Antigravity CLI\nready\n────────────────────\n> " + draft + "\n────────────────────\n" + footer + "\nbp agy · " + phase + "\n"), nil
 				default:
 					t.Fatalf("unexpected tmux operation %v", args)
 					return nil, nil

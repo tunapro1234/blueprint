@@ -3,8 +3,12 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 )
+
+var agyChipLabel = regexp.MustCompile(`^\[Pastedtext#\d+(?:\+(\d+)lines?)?\]$`)
 
 // AgyValueFlags is shared by batch detection and the launch record parser.
 // In particular, "login" after --project or -i is data, not a subcommand.
@@ -178,9 +182,36 @@ func agyHoldsMessage(pane, message string) bool {
 	return remaining == ""
 }
 
+// agyHoldsChip reports whether an agy composer holds nothing but a single
+// collapsed paste chip ("[Pasted text #N]" or "[Pasted text #N +K lines]")
+// whose line count matches message. Only consulted immediately after sendAgy
+// pasted into a verified-empty composer with no client activity.
+func agyHoldsChip(pane, message string) bool {
+	box, top, ok := agyComposerBox(pane)
+	if !ok || box == "" || composerBoxScrolled(pane, box, top) {
+		return false
+	}
+	match := agyChipLabel.FindStringSubmatch(stripSpace(box))
+	if match == nil {
+		return false
+	}
+	newlines := len(lineBreak.FindAllString(message, -1))
+	if match[1] == "" {
+		return newlines == 0
+	}
+	n, err := strconv.Atoi(match[1])
+	if err != nil || n <= 0 {
+		return false
+	}
+	// agy 1.5.x counts total lines (line breaks + 1, e.g. 35 newlines -> "+36 lines");
+	// also accept Claude-style line break count.
+	return n == newlines || n == newlines+1
+}
+
 // sendAgy only owns the paste made here, and only while the same process
-// shows that exact input in an idle editor. Once paste was attempted there
-// is no safe retry or automatic cleanup without a transcript witness.
+// shows that exact input (or its matching collapsed paste chip) in an idle
+// editor. Once paste was attempted there is no safe retry or automatic cleanup
+// without a transcript witness.
 func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 	proc, err := c.PaneProcess(ctx, session)
 	if err != nil || proc.Command != "agy" || proc.PID <= 0 {
@@ -214,9 +245,19 @@ func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 	if err := c.inject(ctx, target, message); err != nil {
 		return fmt.Errorf("%w: agy paste: %v", ErrUnverified, err)
 	}
-	c.Sleep(composerSettleWindow)
-	pane, ok := c.composerStable(ctx, session)
-	if !ok || !AgyReady(pane) || paneDialog(pane) || Busy(pane) || !agyHoldsMessage(pane, message) || !sameProcess() {
+	var ok bool
+	for attempt := 0; attempt <= pasteFillAttempts; attempt++ {
+		c.Sleep(composerSettleWindow)
+		pane, ok = c.composerStable(ctx, session)
+		if !ok || !AgyReady(pane) || paneDialog(pane) || Busy(pane) || !sameProcess() {
+			break
+		}
+		box, _, readable := agyComposerBox(pane)
+		if !readable || box != "" {
+			break
+		}
+	}
+	if !ok || !AgyReady(pane) || paneDialog(pane) || Busy(pane) || (!agyHoldsMessage(pane, message) && !agyHoldsChip(pane, message)) || !sameProcess() {
 		return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
 	}
 	if _, err := c.run(ctx, nil, "send-keys", "-t", target, "Enter"); err != nil {

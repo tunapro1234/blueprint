@@ -72,34 +72,59 @@ func TestAgyGuards(t *testing.T) {
 	if _, _, ok := agyComposerBox(workingDialog); ok {
 		t.Fatalf("working dialog with enter-to-confirm must remain unreadable")
 	}
+	chipPane := "Antigravity CLI\nready\n────────────────────\n> [Pasted text #1 +36 lines]\n────────────────────\n-- INSERT --   Gemini 4 Neon · high\nbp agy · idle\n"
+	msg35 := strings.Repeat("line\n", 35) + "last"
+	if !Typing(chipPane) {
+		t.Fatalf("pre-existing agy paste chip must count as typing")
+	}
+	if !agyHoldsChip(chipPane, msg35) || !agyHoldsChip(chipPane, msg35+"\nextra") {
+		t.Fatalf("matching agy paste chip was rejected")
+	}
+	if agyHoldsChip(chipPane, "short\nmessage") {
+		t.Fatalf("mismatched line-count chip was accepted")
+	}
+	if agyHoldsChip(strings.Replace(chipPane, "+36 lines]", "+36 lines] tail", 1), msg35) {
+		t.Fatalf("chip with extra text was accepted")
+	}
+	singleChip := strings.Replace(chipPane, "+36 lines", "", 1)
+	singleChip = strings.Replace(singleChip, "#1 ]", "#1]", 1)
+	if !agyHoldsChip(singleChip, "single long line") || agyHoldsChip(singleChip, "two\nlines") {
+		t.Fatalf("single-line paste chip handling failed")
+	}
 }
 
 // Vary the terminal state between quiet checks, paste and Enter. These
 // tests count actual input actions, including recovery keys.
 func TestAgySendTransitions(t *testing.T) {
 	const msg = "[source] test message"
+	msgMulti := "[source] " + strings.Repeat("line\n", 35) + "end"
 	for _, tc := range []struct {
-		name, draft, afterPaste, afterEnter string
-		wantPaste, wantEnter                int
-		want                                error
+		name, sendMsg, draft, afterPaste, afterEnter string
+		wantPaste, wantEnter                         int
+		want                                         error
 	}{
-		{"delivered", "", "idle", "cleared", 1, 1, nil},
-		{"draft matches wire", msg, "idle", "cleared", 0, 0, ErrTyping},
-		{"dim draft", "\x1b[2mprivate\x1b[0m", "idle", "cleared", 0, 0, ErrTyping},
-		{"busy after paste", "", "working", "cleared", 1, 0, ErrUnverified},
-		{"approval after paste", "", "blocked", "cleared", 1, 0, ErrUnverified},
-		{"lost status after paste", "", "unknown", "cleared", 1, 0, ErrUnverified},
-		{"restarted process", "", "newpid", "cleared", 1, 0, ErrUnverified},
-		{"switched process", "", "shell", "cleared", 1, 0, ErrUnverified},
-		{"edited spaces", "", "spacing", "cleared", 1, 0, ErrUnverified},
-		{"changed input", "", "edited", "cleared", 1, 0, ErrUnverified},
-		{"stale frame after enter", "", "idle", "held", 1, 1, ErrUnverified},
-		{"lost status after enter", "", "idle", "unknown", 1, 1, ErrUnverified},
-		{"active after enter", "", "idle", "working", 1, 1, nil},
-		{"active after enter with esc to cancel footer", "", "idle", "working-cancel", 1, 1, nil},
+		{"delivered", msg, "", "idle", "cleared", 1, 1, nil},
+		{"draft matches wire", msg, msg, "idle", "cleared", 0, 0, ErrTyping},
+		{"pre-existing paste chip", msg, "[Pasted text #1 +36 lines]", "idle", "cleared", 0, 0, ErrTyping},
+		{"dim draft", msg, "\x1b[2mprivate\x1b[0m", "idle", "cleared", 0, 0, ErrTyping},
+		{"busy after paste", msg, "", "working", "cleared", 1, 0, ErrUnverified},
+		{"approval after paste", msg, "", "blocked", "cleared", 1, 0, ErrUnverified},
+		{"lost status after paste", msg, "", "unknown", "cleared", 1, 0, ErrUnverified},
+		{"restarted process", msg, "", "newpid", "cleared", 1, 0, ErrUnverified},
+		{"switched process", msg, "", "shell", "cleared", 1, 0, ErrUnverified},
+		{"edited spaces", msg, "", "spacing", "cleared", 1, 0, ErrUnverified},
+		{"changed input", msg, "", "edited", "cleared", 1, 0, ErrUnverified},
+		{"paste chip matching line count", msgMulti, "", "chip-36", "working-cancel", 1, 1, nil},
+		{"paste chip wrong line count", msgMulti, "", "chip-10", "working-cancel", 1, 0, ErrUnverified},
+		{"paste chip with extra text", msgMulti, "", "chip-extra", "working-cancel", 1, 0, ErrUnverified},
+		{"delayed paste render settles", msg, "", "delayed", "cleared", 1, 1, nil},
+		{"stale frame after enter", msg, "", "idle", "held", 1, 1, ErrUnverified},
+		{"lost status after enter", msg, "", "idle", "unknown", 1, 1, ErrUnverified},
+		{"active after enter", msg, "", "idle", "working", 1, 1, nil},
+		{"active after enter with esc to cancel footer", msg, "", "idle", "working-cancel", 1, 1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var pastes, enters int
+			var pastes, enters, postPasteCaptures int
 			c := New()
 			c.Sleep = func(time.Duration) {}
 			c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
@@ -134,7 +159,8 @@ func TestAgySendTransitions(t *testing.T) {
 				case "capture-pane":
 					draft, phase := tc.draft, "idle"
 					if pastes > 0 {
-						draft = msg
+						postPasteCaptures++
+						draft = tc.sendMsg
 						phase = tc.afterPaste
 					}
 					if enters > 0 {
@@ -150,11 +176,28 @@ func TestAgySendTransitions(t *testing.T) {
 					case "working-cancel":
 						phase = "working"
 						footer = "-- INSERT -- esc to cancel   Gemini 4 Neon · high"
+					case "chip-36":
+						phase = "idle"
+						draft = "[Pasted text #1 +36 lines]"
+						footer = "-- INSERT --   Gemini 4 Neon · high"
+					case "chip-10":
+						phase = "idle"
+						draft = "[Pasted text #1 +10 lines]"
+						footer = "-- INSERT --   Gemini 4 Neon · high"
+					case "chip-extra":
+						phase = "idle"
+						draft = "[Pasted text #1 +36 lines] extra"
+						footer = "-- INSERT --   Gemini 4 Neon · high"
+					case "delayed":
+						phase = "idle"
+						if postPasteCaptures == 1 {
+							draft = ""
+						}
 					case "held", "cleared", "shell", "newpid":
 						phase = "idle"
 					case "spacing":
 						phase = "idle"
-						draft = strings.Replace(msg, "test message", "test  message", 1)
+						draft = strings.Replace(tc.sendMsg, "test message", "test  message", 1)
 					case "edited":
 						phase = "idle"
 						draft += " by user"
@@ -165,7 +208,7 @@ func TestAgySendTransitions(t *testing.T) {
 					return nil, nil
 				}
 			}
-			err := c.SendForce(context.Background(), "test", msg)
+			err := c.SendForce(context.Background(), "test", tc.sendMsg)
 			if !errors.Is(err, tc.want) || pastes != tc.wantPaste || enters != tc.wantEnter {
 				t.Fatalf("got paste=%d Enter=%d err=%v, want %d/%d %v", pastes, enters, err, tc.wantPaste, tc.wantEnter, tc.want)
 			}

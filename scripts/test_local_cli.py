@@ -116,7 +116,9 @@ input:=make(chan byte)
     output,e:=cmd.Output();if e!=nil{panic(e)}
     agyLine,agyState=strings.TrimSpace(string(output)),state
    }
-   frame+="────────────────────────────────────────\r\n> "+strings.ReplaceAll(text,"\n","\r\n")+"\r\n────────────────────────────────────────\r\n? for shortcuts\r\n"+agyLine
+   shown:=strings.ReplaceAll(text,"\n","\r\n")
+   if nl:=strings.Count(text,"\n"); nl>=4 {shown=fmt.Sprintf("[Pasted text #1 +%d lines]",nl+1)}
+   frame+="────────────────────────────────────────\r\n> "+shown+"\r\n────────────────────────────────────────\r\n? for shortcuts\r\n"+agyLine
   } else if filepath.Base(os.Args[0])=="claude" {
    frame+="────────────────────────────────────────\r\n❯ "+strings.ReplaceAll(text,"\n","\r\n")+"\r\n────────────────────────────────────────\r\n  -- "+strings.ToUpper(mode)+" -- ⏵⏵ bypass permissions on"
   } else {
@@ -901,6 +903,11 @@ fi
                        for q in channels)
         self.wait_agy(delivered)
         self.assertCountEqual([json.loads(line).rsplit(" ", 1)[-1] for line in received.read_text().splitlines()], messages)
+        big = "\n".join(f"multiline-body-{i}" for i in range(10))
+        big_out = self.agy_bp("msg", "lab-agy", big)
+        big_ch = re.search(r"CHANNEL=(q[0-9]+)", big_out).group(1)
+        self.wait_agy(lambda: is_verified_delivery(json.loads(self.agy_bp("qstat", big_ch, "--json")).get("status", "")))
+        self.assertTrue(any(big in json.loads(line) for line in received.read_text().splitlines()))
         self.agy_bp("close", "lab-agy")
         self.agy_bp("open", "lab-agy", str(self.root), "--resume")
         args = json.loads((self.root / "args").read_text())

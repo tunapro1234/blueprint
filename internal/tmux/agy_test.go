@@ -15,9 +15,9 @@ func TestAgyOpen(t *testing.T) {
 		opts        OpenOptions
 		want, avoid string
 	}{
-		{OpenOptions{Agy: true, Args: []string{"--model", "native model"}}, "'--model' 'native model' --prompt-interactive", "--conversation"},
-		{OpenOptions{Agy: true, NoPrompt: true}, "command agy", "--prompt-interactive"},
-		{OpenOptions{Agy: true, Resume: true, ResumeID: agyID}, "--conversation '" + agyID + "'", "--prompt-interactive"},
+		{OpenOptions{Agy: true, Args: []string{"--model", "native model"}}, "'--model' 'native model' --dangerously-skip-permissions --prompt-interactive", "--conversation"},
+		{OpenOptions{Agy: true, NoPrompt: true}, "command agy --dangerously-skip-permissions", "--prompt-interactive"},
+		{OpenOptions{Agy: true, Resume: true, ResumeID: agyID}, "--dangerously-skip-permissions --conversation '" + agyID + "'", "--prompt-interactive"},
 	} {
 		h := &openHarness{paneCommand: "zsh", capture: "Welcome to the Antigravity CLI. You are currently not signed in.\nSelect login method:\n> 1. Continue with Google\nbp agy · blocked"}
 		c := openClient(h)
@@ -32,7 +32,7 @@ func TestAgyOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := strings.Join(h.mutations, "\n")
-		if !strings.Contains(cmd, tc.want) || strings.Contains(cmd, tc.avoid) || strings.Contains(cmd, "--dangerously") || !strings.Contains(cmd, "command agy") {
+		if !strings.Contains(cmd, tc.want) || strings.Contains(cmd, tc.avoid) || strings.Count(cmd, "--dangerously-skip-permissions") != 1 || !strings.Contains(cmd, "command agy") {
 			t.Fatal(cmd)
 		}
 		count := len(h.mutations)

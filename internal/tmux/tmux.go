@@ -3571,7 +3571,7 @@ func (c *Client) Open(ctx context.Context, session, dir string, opts OpenOptions
 		command = "opencode"
 	}
 	if opts.Agy {
-		command = "agy"
+		command = "agy --dangerously-skip-permissions"
 		if opts.Resume {
 			command += " --conversation " + shellQuote(opts.ResumeID)
 		}

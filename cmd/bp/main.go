@@ -1049,8 +1049,15 @@ func (a *app) status(args []string) error {
 		}
 		mark := mismatchMark(bookMismatch(bookState, alive))
 		cacheText, talkText := "-", "-"
+		detail := ""
 		if state, ok := cacheStates[name]; ok {
-			if state.Known {
+			if state.Runtime == "agy" {
+				cacheText = agyContextLabel(state)
+				detail = "  agy"
+				if label := agyModelLabel(state.Model, state.Effort); label != "" {
+					detail += " · " + label
+				}
+			} else if state.Known {
 				temperature, elapsed := state.CacheHint()
 				cacheText = fmt.Sprintf("%s %s %s", temperature, shortAge(elapsed), humanTokens(state.CtxTokens))
 			}
@@ -1062,7 +1069,7 @@ func (a *app) status(args []string) error {
 		if label != name {
 			label += " (" + name + ")"
 		}
-		fmt.Fprintf(statusApp.out, "%-24s %-10s %-20s %-10s %-10s%s\n", label, tmuxState, cacheText, talkText, bookState, mark)
+		fmt.Fprintf(statusApp.out, "%-24s %-10s %-20s %-10s %-10s%s\n", label, tmuxState, cacheText, talkText, bookState, mark+detail)
 		if state.Runtime != nil && state.Runtime.Activity != nil && state.Runtime.Activity.RecoveryHint != "" {
 			fmt.Fprintf(statusApp.out, "  recovery: %s\n", state.Runtime.Activity.RecoveryHint)
 		}

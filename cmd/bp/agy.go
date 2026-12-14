@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"blueprint/internal/cache"
 	"blueprint/internal/userhome"
@@ -157,4 +158,42 @@ func recordAgyStatus(path string, data []byte) (string, error) {
 		return "blocked", nil
 	}
 	return o.Phase, nil
+}
+
+// Antigravity reports a percentage of the complete window. The displayed
+// token count is an estimate, not a prompt or billing token count.
+func agyContextLabel(s cache.State) string {
+	if !s.Known {
+		return "ctx —"
+	}
+	label := "ctx " + humanTokens(s.CtxTokens)
+	if s.Window > 0 {
+		label += fmt.Sprintf("/%s %.0f%%", humanTokens(s.Window), 100*float64(s.CtxTokens)/float64(s.Window))
+	}
+	return label
+}
+
+// Keep multi-word model names intact. agy may include the effort in the model
+// name already. Both fields come from the native CLI, never tmux format code.
+func agyModelLabel(model, effort string) string {
+	clean := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			if r == '#' || !unicode.IsPrint(r) {
+				return ' '
+			}
+			return r
+		}, s)
+		return strings.Join(strings.Fields(s), " ")
+	}
+	model, effort = clean(model), clean(effort)
+	if model == "" {
+		return ""
+	}
+	if effort != "" && !strings.HasSuffix(strings.ToLower(model), "("+strings.ToLower(effort)+")") {
+		model += " (" + effort + ")"
+	}
+	if r := []rune(model); len(r) > 48 {
+		return string(r[:47]) + "…"
+	}
+	return model
 }

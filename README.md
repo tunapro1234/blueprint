@@ -125,7 +125,11 @@ choose Antigravity as a local coordinator. `bp api config agy` prints MCP setup.
   revival. A managed resume never guesses from the last conversation in a folder.
 * bp reads the [Antigravity status line](https://antigravity.google/docs/cli/statusline/)
   through per-launch settings. It records the conversation ID, workspace,
-  model, effort, context and activity. An existing custom status line, explicit
+  model, effort, context and activity. `bp status` and the tmux bar show
+  the model and context usage, for example `ctx 63.4k/1M 6%`. The token count
+  is estimated from the reported percentage and window size. Use
+  `bp status --json` for the unrounded window size.
+  An existing custom status line, explicit
   `--settings` or disabled local observation leaves the user's configuration in
   control and disables automatic observation for that launch.
 * Delivery needs an observed conversation and a recognized editor. Login,

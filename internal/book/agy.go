@@ -2,6 +2,7 @@ package book
 
 import (
 	"strings"
+	"time"
 
 	"blueprint/internal/cache"
 	bptmux "blueprint/internal/tmux"
@@ -48,6 +49,7 @@ func agyRuntime(agent Agent, p bptmux.PaneProcess, pane string, a *cache.Activit
 	}
 	a.ThreadID, a.Binding, a.LastEventAt = o.SessionID, "agy-status", &o.ObservedAt
 	s.Model, s.Effort, s.ThreadID, s.Window, s.ModelAt = o.Model, o.Effort, o.SessionID, o.Window, o.ObservedAt
+	s.Age = max(0, time.Since(o.ObservedAt))
 	if o.Context != nil {
 		s.CtxTokens, s.Known = *o.Context, true
 	}

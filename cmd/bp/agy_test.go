@@ -100,3 +100,16 @@ func TestAgyConversationSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyLabels(t *testing.T) {
+	for _, tc := range []struct{ model, effort, want string }{
+		{"Gemini 4 Neon (High)", "high", "Gemini 4 Neon (High)"},
+		{"Gemini 4 Neon", "medium", "Gemini 4 Neon (medium)"},
+		{"", "high", ""},
+		{"Gemini\n4\x1b#(test)", "", "Gemini 4 (test)"},
+	} {
+		if got := agyModelLabel(tc.model, tc.effort); got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+	}
+}

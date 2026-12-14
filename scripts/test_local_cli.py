@@ -204,7 +204,8 @@ if cli == "agy":
  if state == "foreign":
   thread, state = "22345678-1234-1234-1234-123456789abc", "idle"
  payload = dict(product="antigravity", conversation_id=thread, agent_state=state,
-                cwd=str(Path.cwd()), model=dict(id="test-model", effort="high"))
+                cwd=str(Path.cwd()), model=dict(id="Gemini 4 Neon (High)", effort="high"),
+                context_window=dict(context_window_size=1048576, used_percentage=6.0441))
  subprocess.run(settings["statusLine"]["command"], shell=True, input=json.dumps(payload), text=True, check=True)
  sys.exit(0)
 if cli == "codex":
@@ -863,6 +864,9 @@ fi
             rows = json.loads(self.agy_bp("status", "--json"))["agents"]
             return next(row["activity"] for row in rows if row["name"] == "lab-agy")
         self.wait_agy(lambda: state()["state"] == "working")
+        for line in (self.agy_bp("status"), self.agy_bp("bar", "lab-agy")):
+            self.assertIn("Gemini 4 Neon (High)", line)
+            self.assertIn("ctx 63.4k/1M 6%", line)
         self.assertIn("--prompt-interactive", json.loads((self.root / "args").read_text()))
         messages = ["deneme-0", "deneme-1", "deneme-2", "deneme-3"]
         clients = [subprocess.Popen([self.binary, "msg", "lab-agy", msg], env=self.env,

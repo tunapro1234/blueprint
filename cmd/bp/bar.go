@@ -259,6 +259,9 @@ func (a *app) barLineWith(agent string, readFolder func() string, readProcess fu
 				continue
 			}
 			text := humanTokens(state.CtxTokens)
+			if state.Runtime == "agy" && a.config.Bar.Context != "remaining" {
+				text = agyContextLabel(state)
+			}
 			if a.config.Bar.Context == "remaining" && state.Window <= 0 {
 				text += "/?"
 			}
@@ -343,7 +346,9 @@ func (a *app) barModel(agent string, process bptmux.PaneProcess, folder string, 
 }
 
 func (a *app) barModelWithCache(agent string, process bptmux.PaneProcess, folder string, state func() cache.State, models *barModelCache) string {
-	if live := state(); live.Activity != nil {
+	if live := state(); live.Runtime == "agy" {
+		return agyModelLabel(live.Model, live.Effort)
+	} else if live.Activity != nil {
 		if live.Runtime == "claude" {
 			return claudeBarModel(live, claudeLaunchOf(process.PID), folder, models)
 		}

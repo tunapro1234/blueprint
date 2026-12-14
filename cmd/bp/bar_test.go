@@ -358,3 +358,56 @@ func TestBarQuotaShowsClaudeFiveHourWithoutWeeklyWindow(t *testing.T) {
 		t.Fatalf("claude quota = %q, want cc 2%% alone", got)
 	}
 }
+
+func TestBarAgyMatchesCodexFormat(t *testing.T) {
+	bookPath := filepath.Join(t.TempDir(), "agentbook.json")
+	writeBarTestFile(t, bookPath, `{"agents":[{"name":"lab-agy","folder":"/test"},{"name":"lab-codex","folder":"/test"}]}`)
+	states := map[string]cache.State{
+		"lab-agy": {
+			Runtime:   "agy",
+			Known:     true,
+			CtxTokens: 63400,
+			Window:    1048576,
+			Age:       time.Minute,
+			Model:     "Gemini 4 Neon (High)",
+			Effort:    "high",
+			Activity:  &cache.Activity{State: "idle"},
+		},
+		"lab-codex": {
+			Runtime:   "codex-remote",
+			Known:     true,
+			CtxTokens: 157000,
+			Window:    258400,
+			Age:       time.Minute,
+			Model:     "gpt-6.3-astra",
+			Effort:    "high",
+			Activity:  &cache.Activity{State: "idle"},
+		},
+	}
+	a := &app{
+		config: bpconfig.Config{
+			Agentbooks: []string{bookPath},
+			Bar:        bpconfig.BarConfig{Widgets: []string{"ctx", "temp", "model"}},
+		},
+		loadCache: func(map[string]string) map[string]cache.State { return states },
+	}
+	gap := "#[bg=" + barGap + "] "
+	wantAgy := gap + strings.Join([]string{
+		style(barQuiet, "·"),
+		style(barQuiet, "63.4k"),
+		style(barQuiet, "age 1m"),
+		style(barQuiet, "neon high"),
+	}, gap) + gap + "#[default]"
+	if got := a.barLine("lab-agy"); got != wantAgy {
+		t.Fatalf("agy bar = %q, want %q", got, wantAgy)
+	}
+	wantCodex := gap + strings.Join([]string{
+		style(barQuiet, "·"),
+		style(barQuiet, "157k"),
+		style(barQuiet, "age 1m"),
+		style(barQuiet, "astra high"),
+	}, gap) + gap + "#[default]"
+	if got := a.barLine("lab-codex"); got != wantCodex {
+		t.Fatalf("codex bar = %q, want %q", got, wantCodex)
+	}
+}

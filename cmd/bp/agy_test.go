@@ -112,4 +112,20 @@ func TestAgyLabels(t *testing.T) {
 			t.Fatalf("got %q want %q", got, tc.want)
 		}
 	}
+	for _, tc := range []struct{ model, effort, want string }{
+		{"Gemini 4 Neon (High)", "high", "neon high"},
+		{"Gemini 4 Neon (High)", "", "neon high"},
+		{"Gemini 4 Neon (Medium)", "medium", "neon med"},
+		{"Gemini 4 Carbon (Low)", "low", "carbon low"},
+		{"Gemini 4 Hydrogen (XHigh)", "xhigh", "hydrogen xhigh"},
+		{"Claude Opus 5.5 (High)", "high", "opus high"},
+		{"Orchestrator (Neon)", "", "neon"},
+		{"test-model", "high", "test-model high"},
+		{"Gemini\n4\x1b#Neon (High)", "high", "neon high"},
+		{"", "high", ""},
+	} {
+		if got := agyBarModelLabel(tc.model, tc.effort); got != tc.want {
+			t.Fatalf("bar label(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
+		}
+	}
 }

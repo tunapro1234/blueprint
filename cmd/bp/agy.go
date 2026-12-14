@@ -197,3 +197,65 @@ func agyModelLabel(model, effort string) string {
 	}
 	return model
 }
+
+// Match the compact tmux bar model format used for Codex and Claude panes
+// (for example "neon high" for "Gemini 4 Neon (High)").
+func agyBarModelLabel(model, effort string) string {
+	clean := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			if r == '#' || !unicode.IsPrint(r) {
+				return ' '
+			}
+			return r
+		}, s)
+		return strings.Join(strings.Fields(s), " ")
+	}
+	model, effort = clean(model), clean(effort)
+	if model == "" {
+		return ""
+	}
+	lower := strings.ToLower(model)
+	for _, level := range []string{"low", "medium", "high", "xhigh", "max"} {
+		suffix := "(" + level + ")"
+		if strings.HasSuffix(lower, suffix) {
+			if effort == "" {
+				effort = level
+			}
+			if trimmed := strings.TrimSpace(model[:len(model)-len(suffix)]); trimmed != "" {
+				model = trimmed
+				lower = strings.ToLower(model)
+			}
+			break
+		}
+	}
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	matched := false
+	for _, name := range []string{"neon", "carbon", "hydrogen", "argon", "opus", "fable", "sonnet", "haiku", "astra", "sol", "terra", "luna", "flash", "pro"} {
+		for _, tok := range tokens {
+			if tok == name {
+				model = name
+				matched = true
+				break
+			}
+		}
+		if matched {
+			break
+		}
+	}
+	if !matched {
+		if r := []rune(model); len(r) > 10 {
+			model = string(r[:10])
+		}
+	}
+	switch strings.ToLower(effort) {
+	case "medium":
+		effort = "med"
+	case "low", "high", "xhigh", "max":
+		effort = strings.ToLower(effort)
+	default:
+		effort = ""
+	}
+	return strings.TrimSpace(model + " " + effort)
+}

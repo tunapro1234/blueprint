@@ -864,9 +864,19 @@ fi
             rows = json.loads(self.agy_bp("status", "--json"))["agents"]
             return next(row["activity"] for row in rows if row["name"] == "lab-agy")
         self.wait_agy(lambda: state()["state"] == "working")
-        for line in (self.agy_bp("status"), self.agy_bp("bar", "lab-agy")):
-            self.assertIn("Gemini 4 Neon (High)", line)
-            self.assertIn("ctx 63.4k/1M 6%", line)
+        status_line = self.agy_bp("status")
+        self.assertIn("Gemini 4 Neon (High)", status_line)
+        self.assertIn("ctx 63.4k/1M 6%", status_line)
+        bar_line = self.agy_bp("bar", "lab-agy")
+        self.assertIn(" 63.4k ", bar_line)
+        self.assertIn(" age ", bar_line)
+        self.assertIn(" neon high ", bar_line)
+        for unwanted in ("ctx ", "/1M", "6%", "Gemini 4 Neon"):
+            self.assertNotIn(unwanted, bar_line)
+        status_row = next(row for row in json.loads(self.agy_bp("status", "--json"))["agents"] if row["name"] == "lab-agy")
+        self.assertEqual(status_row["model"], "Gemini 4 Neon (High)")
+        self.assertEqual(status_row["effort"], "high")
+        self.assertEqual(status_row["context_window"], 1048576)
         self.assertIn("--prompt-interactive", json.loads((self.root / "args").read_text()))
         messages = ["deneme-0", "deneme-1", "deneme-2", "deneme-3"]
         clients = [subprocess.Popen([self.binary, "msg", "lab-agy", msg], env=self.env,

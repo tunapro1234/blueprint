@@ -244,8 +244,8 @@ model_reasoning_effort = "low"
 	if model != "gpt-5.6-sol" || effort != "high" {
 		t.Fatalf("model/effort=%q/%q", model, effort)
 	}
-	if got := modelLabel(model, effort); got != "sol high" {
-		t.Fatalf("model label=%q, want %q", got, "sol high")
+	if got := modelLabel(model, effort); got != "sol 5.6 high" {
+		t.Fatalf("model label=%q, want %q", got, "sol 5.6 high")
 	}
 }
 
@@ -405,9 +405,76 @@ func TestBarAgyMatchesCodexFormat(t *testing.T) {
 		style(barQuiet, "·"),
 		style(barQuiet, "157k"),
 		style(barQuiet, "age 1m"),
-		style(barQuiet, "astra high"),
+		style(barQuiet, "astra 6.3 high"),
 	}, gap) + gap + "#[default]"
 	if got := a.barLine("lab-codex"); got != wantCodex {
 		t.Fatalf("codex bar = %q, want %q", got, wantCodex)
+	}
+}
+
+func TestCodexBarModelPreservesVersionAndEffort(t *testing.T) {
+	for _, tc := range []struct{ model, effort, want string }{
+		{"gpt-6.3-astra", "high", "astra 6.3 high"},
+		{"gpt-6-astra", "high", "astra 6 high"},
+		{"gpt-5.6-sol", "medium", "sol 5.6 med"},
+		{"gpt-5.6-terra", "low", "terra 5.6 low"},
+		{"gpt-5.6-luna", "xhigh", "luna 5.6 xhigh"},
+		{"gpt-6-luna", "max", "luna 6 max"},
+		{"gpt-5.4-codex", "high", "codex 5.4 high"},
+		{"gpt-5.3-codex-spark", "medium", "codex-spark 5.3 med"},
+		{"gpt-5.5", "high", "gpt-5.5 high"},
+		{"o4-mini", "high", "o4-mini high"},
+		{"claude-opus-5-5", "medium", "opus med"},
+		{"claude-fable-5-2", "high", "fable high"},
+		{"", "high", ""},
+	} {
+		if got := modelLabel(tc.model, tc.effort); got != tc.want {
+			t.Fatalf("modelLabel(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
+		}
+	}
+}
+
+func TestBarCodexSharedAppServerDisplayOnlyFormat(t *testing.T) {
+	bookPath := filepath.Join(t.TempDir(), "agentbook.json")
+	writeBarTestFile(t, bookPath, `{"agents":[{"name":"advice-cx","folder":"/work"}]}`)
+	a := &app{
+		config: bpconfig.Config{
+			Agentbooks: []string{bookPath},
+			Bar:        bpconfig.BarConfig{Context: "used", Widgets: []string{"ctx", "temp", "queue", "model", "quota"}},
+		},
+		loadCache: func(map[string]string) map[string]cache.State {
+			return map[string]cache.State{
+				"advice-cx": {
+					Runtime:   "codex",
+					Known:     true,
+					CtxTokens: 182500,
+					Window:    258400,
+					Age:       10 * time.Second,
+					Model:     "gpt-6.3-astra",
+					Effort:    "high",
+					Activity: &cache.Activity{
+						State:           "unknown",
+						Reason:          "waiting for local Codex writer lock and transcript",
+						DeliveryBlocked: true,
+					},
+				},
+			}
+		},
+	}
+	gap := "#[bg=" + barGap + "] "
+	want := gap + strings.Join([]string{
+		style(barWarn, "?"),
+		style(barQuiet, "182.5k"),
+		style(barQuiet, "age 0m"),
+		style(barQuiet, "astra 6.3 high"),
+	}, gap) + gap + "#[default]"
+	got := a.barLine("advice-cx")
+	if got != want {
+		t.Fatalf("codex bar = %q, want %q", got, want)
+	}
+	for _, unwanted := range []string{"ctx ", "/258", "%", "gpt "} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("unexpected %q in bar %q", unwanted, got)
+		}
 	}
 }

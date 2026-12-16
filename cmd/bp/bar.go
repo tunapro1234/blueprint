@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"blueprint/internal/book"
 	"blueprint/internal/cache"
@@ -628,17 +629,58 @@ func processEnv(pid int, key string) string {
 	return ""
 }
 
+var codexGPTModel = regexp.MustCompile(`^gpt-(\d+(?:\.\d+)*)(?:-(.+))?$`)
+
 func modelLabel(model, effort string) string {
-	lower := strings.ToLower(model)
-	for _, name := range []string{"opus", "fable", "sonnet", "haiku", "astra", "sol", "terra", "luna"} {
-		if strings.Contains(lower, name) {
-			model = name
-			break
-		}
+	clean := func(s string) string {
+		s = strings.Map(func(r rune) rune {
+			if r == '#' || !unicode.IsPrint(r) {
+				return ' '
+			}
+			return r
+		}, s)
+		return strings.Join(strings.Fields(s), " ")
 	}
-	runes := []rune(model)
-	if len(runes) > 10 {
-		model = string(runes[:10])
+	model, effort = clean(model), clean(effort)
+	if model == "" {
+		return ""
+	}
+	lower := strings.ToLower(model)
+	if m := codexGPTModel.FindStringSubmatch(lower); m != nil {
+		ver, rest := m[1], m[2]
+		switch {
+		case rest == "":
+			model = "gpt-" + ver
+		default:
+			matched := ""
+			for _, name := range []string{"astra", "sol", "terra", "luna"} {
+				if rest == name || strings.HasPrefix(rest, name+"-") || strings.HasSuffix(rest, "-"+name) || strings.Contains(rest, "-"+name+"-") {
+					matched = name
+					break
+				}
+			}
+			if matched != "" {
+				model = matched + " " + ver
+			} else if rest == "codex" || strings.HasPrefix(rest, "codex-") {
+				model = rest + " " + ver
+			} else {
+				model = "gpt-" + ver + "-" + rest
+			}
+		}
+		if runes := []rune(model); len(runes) > 20 {
+			model = string(runes[:20])
+		}
+	} else {
+		for _, name := range []string{"opus", "fable", "sonnet", "haiku", "astra", "sol", "terra", "luna"} {
+			if strings.Contains(lower, name) {
+				model = name
+				break
+			}
+		}
+		runes := []rune(model)
+		if len(runes) > 10 {
+			model = string(runes[:10])
+		}
 	}
 	switch strings.ToLower(effort) {
 	case "medium":

@@ -2,7 +2,9 @@ package book
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,10 +12,11 @@ import (
 	"time"
 
 	"blueprint/internal/cache"
+	"blueprint/internal/codexrpc"
 	bptmux "blueprint/internal/tmux"
-	"context"
-	"fmt"
 )
+
+const errWaitingForLocalCodexWriter = "waiting for local Codex writer lock and transcript"
 
 func localRuntime(binding *cache.LocalBinding, pid int, a *cache.Activity) cache.State {
 	state := cache.State{LastHumanAge: -1, Runtime: binding.Harness}
@@ -165,9 +168,143 @@ func localCodexObservation(binding *cache.LocalBinding, pid int) (cache.LocalObs
 		found = o
 	}
 	if found.SessionID == "" {
-		return found, fmt.Errorf("waiting for local Codex writer lock and transcript")
+		return found, fmt.Errorf(errWaitingForLocalCodexWriter)
 	}
 	return found, nil
+}
+
+// codexDisplayHeader verifies a rollout file's session_meta header for
+// display-only attribution: exact thread id, absolute cwd, and a non-subagent
+// string source (e.g. "cli" or "vscode" when resumed via a shared app-server).
+func codexDisplayHeader(path string) (string, string, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", "", false
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64<<10), 2<<20)
+	if !scanner.Scan() {
+		return "", "", false
+	}
+	var r struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID     string          `json:"id"`
+			CWD    string          `json:"cwd"`
+			Source json.RawMessage `json:"source"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(scanner.Bytes(), &r) != nil {
+		return "", "", false
+	}
+	var source string
+	ok := r.Type == "session_meta" && filepath.IsAbs(r.Payload.CWD) && json.Unmarshal(r.Payload.Source, &source) == nil && source != ""
+	return r.Payload.ID, r.Payload.CWD, ok
+}
+
+// codexLocalDisplayFallback populates display-only metrics (context tokens,
+// age, model, effort, window) when a local Codex pane resumed via a shared
+// app-server whose daemon holds the writer lock outside this pane's process
+// tree. It requires a single explicit, non-conflicting per-thread ID and NEVER
+// relaxes Activity state, ThreadID, Binding, DeliveryBlocked, or identity.
+func codexLocalDisplayFallback(ctx context.Context, pid int, agent Agent, state cache.State) cache.State {
+	if agent.Local == nil || agent.Local.Harness != "codex" || agent.Local.PID != pid || pid <= 0 {
+		return state
+	}
+	info := bptmux.CodexProcessInfo(pid)
+	if agent.Local.Home != "" {
+		info.Home = agent.Local.Home
+	}
+	if info.Home == "" {
+		return state
+	}
+	id := ""
+	for _, candidate := range []string{agent.IdentityThreadID, launchThread(agent, true), info.ThreadID} {
+		if candidate == "" {
+			continue
+		}
+		if id != "" && id != candidate {
+			return state // conflicting explicit thread bindings: fail closed
+		}
+		id = candidate
+	}
+	if id == "" && agent.NativeTitle != nil && filepath.Base(filepath.Clean(agent.NativeTitle.Path)) == "session_index.jsonl" {
+		id = agent.NativeTitle.ThreadID
+	}
+	if !threadUUID.MatchString(id) {
+		return state
+	}
+	var expectedCWDs []string
+	if f := FirstPath(agent.Folder); f != "" {
+		expectedCWDs = append(expectedCWDs, f)
+	}
+	if agent.Local.CWD != "" {
+		expectedCWDs = append(expectedCWDs, agent.Local.CWD)
+	}
+	cwdMatches := func(cwd string) bool {
+		if len(expectedCWDs) == 0 {
+			return false
+		}
+		for _, want := range expectedCWDs {
+			if sameFolder(filepath.Clean(cwd), filepath.Clean(want)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var display cache.State
+	remote := info.Remote
+	if remote == "" && agent.Launch != nil && agent.Launch.Remote != "" {
+		remote = agent.Launch.Remote
+	}
+	if remote == "" {
+		remote = "unix://"
+	}
+	if socket := bptmux.CodexSocket(info.Home, remote); socket != "" {
+		if _, err := os.Stat(socket); err == nil {
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			rpc, err := codexrpc.DialUnix(probe, socket)
+			if err == nil {
+				thread, readErr := rpc.ThreadRead(probe, id)
+				_ = rpc.Close()
+				if readErr == nil && thread.ID == id && cwdMatches(thread.CWD) && thread.Status.Type != "notLoaded" {
+					if remoteTranscript(info.Home, id, thread.Path) {
+						display = cache.ReadCodexPath(thread.Path)
+					}
+					if thread.Model != "" {
+						display.Model = thread.Model
+					}
+					if thread.ReasoningEffort != "" {
+						display.Effort = thread.ReasoningEffort
+					}
+				}
+			}
+			cancel()
+		}
+	}
+	if !display.Known && display.Model == "" {
+		paths := cache.RolloutPathsByID(info.Home, id)
+		if len(paths) == 1 {
+			if actualID, cwd, ok := codexDisplayHeader(paths[0]); ok && actualID == id && cwdMatches(cwd) {
+				display = cache.ReadCodexPath(paths[0])
+			}
+		}
+	}
+	if !display.Known && display.Model == "" && display.Effort == "" {
+		return state
+	}
+	state.Known = display.Known
+	state.CtxTokens = display.CtxTokens
+	state.Window = display.Window
+	state.Age = display.Age
+	state.UsageAt = display.UsageAt
+	state.LastHumanAge = display.LastHumanAge
+	state.Model = display.Model
+	state.Effort = display.Effort
+	state.ModelAt = display.ModelAt
+	return state
 }
 
 // ProcessStartedAt reports when pid started; false where /proc cannot say.

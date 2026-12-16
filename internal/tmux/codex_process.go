@@ -16,6 +16,19 @@ type CodexProcess struct {
 	Observed               bool // native Codex argv was read; an empty Remote means embedded
 }
 
+var codexProcessValueFlags = map[string]bool{
+	"-m": true, "--model": true,
+	"-c": true, "--config": true,
+	"-C": true, "--cd": true,
+	"-p": true, "--profile": true,
+	"-s": true, "--sandbox": true,
+	"-a": true, "--ask-for-approval": true,
+	"--remote": true, "--add-dir": true,
+	"--enable": true, "--disable": true,
+	"-i": true, "--image": true,
+	"--local-provider": true,
+}
+
 func CodexProcessInfo(pid int) CodexProcess {
 	return codexProcessInfo(pid, "/proc")
 }
@@ -51,16 +64,49 @@ func codexProcessInfo(pid int, procRoot string) CodexProcess {
 			result.ThreadID, result.Remote, result.Observed = "", "", true
 		}
 		args := strings.Split(string(data), "\x00")
-		for j, arg := range args {
+		inResume := false
+		skipValue := false
+		for j := 1; j < len(args); j++ {
+			arg := args[j]
+			if arg == "" {
+				continue
+			}
 			if arg == "--remote" && j+1 < len(args) {
 				result.Remote = args[j+1]
+				j++
+				continue
 			}
 			if strings.HasPrefix(arg, "--remote=") {
 				result.Remote = strings.TrimPrefix(arg, "--remote=")
+				continue
 			}
-			if arg == "resume" && j+1 < len(args) && len(args[j+1]) == 36 {
-				result.ThreadID = args[j+1]
+			if skipValue {
+				skipValue = false
+				continue
 			}
+			if arg == "--" {
+				if inResume && j+1 < len(args) && codexThreadID.MatchString(args[j+1]) && result.ThreadID == "" {
+					result.ThreadID = args[j+1]
+				}
+				break
+			}
+			if strings.HasPrefix(arg, "-") {
+				flag, _, inline := strings.Cut(arg, "=")
+				if !inline && codexProcessValueFlags[flag] {
+					skipValue = true
+				}
+				continue
+			}
+			if !inResume {
+				if arg == "resume" {
+					inResume = true
+				}
+				continue
+			}
+			if codexThreadID.MatchString(arg) && result.ThreadID == "" {
+				result.ThreadID = arg
+			}
+			inResume = false
 		}
 		if native {
 			return result

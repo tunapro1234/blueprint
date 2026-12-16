@@ -59,6 +59,9 @@ func observedRuntimeState(ctx context.Context, agent Agent, state cache.State, p
 		state = agyRuntime(agent, process, pane, a)
 	} else if agent.Local != nil {
 		state = localRuntime(agent.Local, process.PID, a)
+		if agent.Local.Harness == "codex" && a.ThreadID == "" && a.Reason == errWaitingForLocalCodexWriter {
+			state = codexLocalDisplayFallback(ctx, process.PID, agent, state)
+		}
 	} else if bptmux.IsCodexCommand(process.Command) && (process.Command != "node" || bptmux.CodexPane(pane)) {
 		state = codexRuntime(ctx, process.PID, agent, a)
 	} else if process.Command == "claude" {

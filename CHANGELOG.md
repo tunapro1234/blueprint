@@ -122,6 +122,7 @@ Changes on `dev` since the 1.9.34 release.
   its burn rate would carry it past its limit before the next regular poll.
 
 ### Fixed
+- Daemon `keepalive` now revives the root coordinator through the same managed `_open-session` launcher, native account environment (`agy`/`codex` slots), and local tmux bar setup as `bp open`, instead of launching a bare CLI inside the shell. Before, a reboot or crash revived an `agy` (or non-legacy Claude/Codex/OpenCode) root session without `--settings` (`bp _observe`), `bp _local-worker`, `localRuntime` or `BP_HOME`/bar options, leaving `bp bar` at `? | ctx —`, `bp doctor` at `runtime unknown` and `bp msg` delivery blocked.
 - Antigravity (`agy`) delivery now matches Claude Code's composer verification, recovery and transcript-witness reliability instead of leaving pastes hanging unsubmitted in the editor:
   - recognises agy 1.6 single-line char-count paste chips (`[Pasted text #N K chars]`) alongside multi-line chips (`+K lines`), scrolled composer viewports (`> ↑ N more lines`, preventing false `NOT DELIVERED (TORN PASTE)` verdicts on intact scrolled pastes), lossy emoji/variation-selector renders (such as `✍️` and `‼️`), tab/NBSP expansion, and minimal `-- INSERT --` footers without a model suffix;
   - waits for partial/staged pastes to settle, repairs a provably torn paste once with `C-u` before pressing Enter, retries Enter on an unchanged idle composer (with `BSpace` recovery for paste-folded trailing blank lines) and watches up to the full settle window for late redraws;

@@ -1410,6 +1410,11 @@ func isShellCommand(cmd string) bool {
 	}
 }
 
+// ShellQuote quotes s as a single POSIX shell argument.
+func ShellQuote(s string) string {
+	return shellQuote(s)
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -3032,6 +3037,21 @@ var codexThreadID = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0
 // IsClaude reports the default harness when no other CLI was selected.
 func (o OpenOptions) IsClaude() bool {
 	return !o.Codex && !o.Hermes && !o.OpenCode && !o.Agy
+}
+
+// Harness returns the CLI name selected by these launch options.
+func (o OpenOptions) Harness() string {
+	switch {
+	case o.Codex:
+		return "codex"
+	case o.Hermes:
+		return "hermes"
+	case o.OpenCode:
+		return "opencode"
+	case o.Agy:
+		return "agy"
+	}
+	return "claude"
 }
 
 func (o OpenOptions) Validate() error {

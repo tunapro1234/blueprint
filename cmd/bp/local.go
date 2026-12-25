@@ -17,6 +17,7 @@ import (
 
 	"blueprint/internal/book"
 	"blueprint/internal/cache"
+	"blueprint/internal/daemon"
 	"blueprint/internal/identity"
 	bptmux "blueprint/internal/tmux"
 	"blueprint/internal/userhome"
@@ -692,39 +693,11 @@ func (a *app) configureLocalBar(name string) error {
 	if err != nil {
 		return err
 	}
-	env := "env BP_HOME=" + quoteShell(a.config.Home)
-	for _, key := range []string{"HOME", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "AGENTBOOK"} {
-		if value, ok := os.LookupEnv(key); ok {
-			env += " " + key + "=" + quoteShell(value)
-		}
-	}
-	command := func(sub string) string {
-		text := env + " " + quoteShell(self) + " " + sub + " " + quoteShell(name)
-		return "#(" + strings.ReplaceAll(text, "#", "##") + ")"
-	}
-	mouse := "off"
-	if a.config.LocalMouse {
-		mouse = "on"
-	}
-	options := [][2]string{{"mouse", mouse}}
-	// The status line is the bar module's; mouse belongs to the session.
-	if a.moduleEnabled(modules.Bar) {
-		options = append(options, localBarOptions(command)...)
-	}
-	for _, option := range options {
-		if err := a.tmux.SetOption(a.ctx, "="+name+":", option[0], option[1]); err != nil {
-			return fmt.Errorf("configure bp bar for %s: %w", name, err)
-		}
-	}
-	return nil
+	return daemon.ConfigureLocalBar(a.ctx, a.tmux, a.config, a.moduleEnabled(modules.Bar), self, name)
 }
 
 func localBarOptions(command func(string) string) [][2]string {
-	return [][2]string{
-		{"status", "on"}, {"status-style", "bg=" + barGap + ",fg=colour231"},
-		{"status-left", localBarStatusFormat("name", command("name"))}, {"status-right", localBarStatusFormat("bar", command("bar"))},
-		{"status-left-length", "48"}, {"status-right-length", "120"}, {"status-interval", "2"},
-	}
+	return daemon.LocalBarOptions(command)
 }
 
 // clearLocalBars removes the bar from bp's own sessions after bp disable bar;

@@ -10,6 +10,7 @@ import (
 
 	"blueprint/internal/book"
 	"blueprint/internal/claudeacct"
+	"blueprint/internal/daemon"
 	bptmux "blueprint/internal/tmux"
 )
 
@@ -83,22 +84,7 @@ func (a *app) applyLaunchAccount(binding string, opts *bptmux.OpenOptions) error
 // hands on the default Claude home, never its profile: an unbound agent
 // opened by a bound one must not inherit the account.
 func managedLauncherEnv(home string) string {
-	launcher := "env"
-	configDir, configSet := claudeacct.OSEnv().DefaultConfigDir()
-	if _, inherited := os.LookupEnv("CLAUDE_CONFIG_DIR"); inherited && !configSet {
-		launcher += " -u CLAUDE_CONFIG_DIR"
-	}
-	launcher += " BP_HOME=" + quoteShell(home)
-	for _, key := range []string{"HOME", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "AGENTBOOK"} {
-		value, ok := os.LookupEnv(key)
-		if key == "CLAUDE_CONFIG_DIR" {
-			value, ok = configDir, configSet
-		}
-		if ok {
-			launcher += " " + key + "=" + quoteShell(value)
-		}
-	}
-	return launcher
+	return daemon.ManagedLauncherEnv(home)
 }
 
 func (a *app) accountBind(m *claudeacct.Manager, args []string) error {

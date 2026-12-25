@@ -53,6 +53,9 @@ type Service struct {
 	// does not answer but a server process lives; it makes the hold and its
 	// end log once each. Only the agentbook-reconcile loop touches it.
 	reconcileHeld bool
+	// executable resolves the bp binary path used by managed keepalive launches
+	// and local bar commands; nil uses os.Executable. Tests inject it.
+	executable func() (string, error)
 }
 
 var archiveThreadIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
@@ -755,45 +758,6 @@ func commandDirEnv(ctx context.Context, dir string, extraEnv []string, args ...s
 		return fmt.Errorf("%s: %w", args[0], err)
 	}
 	return nil
-}
-
-func (s *Service) keepalive(ctx context.Context) error {
-	fleet, err := book.LoadFleet(book.Paths(s.config.Agentbooks))
-	if err != nil {
-		return err
-	}
-	name := fleet.Root
-	if s.tmux.HasSession(ctx, name) {
-		return nil
-	}
-	agent := fleet.Agents[name]
-	// No guessed cwd, harness, permissions or fresh conversation after a crash.
-	if agent.Launch == nil {
-		return fmt.Errorf("keepalive: %s has no recorded launch; manual recovery required", name)
-	}
-	opts := *agent.Launch
-	opts.NoPrompt, opts.Legacy, opts.Resume = true, s.config.Legacy, true
-	opts.RemoteControl = s.config.RemoteControlOnOpen
-	if opts.Codex && s.config.CodexDisabled() {
-		// Refusing would leave the coordinator down; the record is the
-		// operator's to change (bp doctor lists it).
-		s.log.Printf("keepalive: %s is relaunched as Codex from its recorded launch although codex.disabled is set", name)
-	}
-	if opts.Codex {
-		if opts.ResumeID == "" {
-			return fmt.Errorf("keepalive: %s has no recorded Codex thread", name)
-		}
-		opts.Resume = true
-	}
-	dir := book.FirstPath(agent.Folder)
-	if dir == "" {
-		return fmt.Errorf("keepalive: %s has no workspace", name)
-	}
-	s.keepaliveAccount(fleet, name, &opts)
-	if err := s.tmux.Open(ctx, name, dir, opts, func(message string) { s.log.Print(message) }); err != nil {
-		return err
-	}
-	return book.SetStatus(s.config.Agentbooks, name, "open", dir, book.Registration{})
 }
 
 // --- busy-sanity: a watchdog for the busy DETECTOR, not for the agents --------

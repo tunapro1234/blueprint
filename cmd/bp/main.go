@@ -1996,17 +1996,7 @@ func (a *app) open(args []string) error {
 }
 
 func launchHarnessName(opts bptmux.OpenOptions) string {
-	switch {
-	case opts.Codex:
-		return "codex"
-	case opts.Hermes:
-		return "hermes"
-	case opts.OpenCode:
-		return "opencode"
-	case opts.Agy:
-		return "agy"
-	}
-	return "claude"
+	return opts.Harness()
 }
 
 // applyOpenBar gives a session bp open touched the same bar bp run sets up.

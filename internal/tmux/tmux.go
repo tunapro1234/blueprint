@@ -1383,11 +1383,6 @@ func (c *Client) requireAgentCommand(ctx context.Context, session, cmd string) e
 		if !AgyReady(pane) {
 			return ErrDialog
 		}
-		// A previous paste and a user's draft can look identical. Never
-		// run generic stuck-paste recovery against an Antigravity editor.
-		if Typing(pane) {
-			return ErrTyping
-		}
 		return nil
 	}
 	if IsHermesCommand(cmd) && HermesPane(pane) ||
@@ -1768,6 +1763,20 @@ func (c *Client) SubmitStuck(ctx context.Context, session string, texts []string
 	if Busy(pane) {
 		return false, ErrBusy
 	}
+	if agyPhase(pane) != "" {
+		width, _ := c.paneWidth(ctx, session)
+		matched := false
+		for _, text := range texts {
+			if agyHoldsMessageAtWidth(pane, text, width) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false, nil
+		}
+		return c.pressStuckEnter(ctx, session)
+	}
 	if _, complete := composerJudgeText(pane); !complete {
 		return false, nil
 	}
@@ -1899,10 +1908,11 @@ func (c *Client) clearWithCtrlU(ctx context.Context, session string, mine []stri
 			return clearStopped(ErrTyping, pane)
 		}
 	}
-	previousText, stalled := "", 0
+	previousText, previousRaw, stalled := "", "", 0
 	trackTextTail := len(mine) > 0
 	if trackTextTail {
 		previousText, _ = composerBoxText(pane)
+		previousRaw, _ = composerBox(pane)
 	}
 	for attempt := 0; attempt < budget; attempt++ {
 		activity, err := c.clientActivity(ctx, session)
@@ -1939,13 +1949,17 @@ func (c *Client) clearWithCtrlU(ctx context.Context, session string, mine []stri
 		}
 		if trackTextTail {
 			currentText, readable := composerBoxText(pane)
+			currentRaw, _ := composerBox(pane)
 			// What remains must still be ours: either a part of our message (a
 			// clipped view scrolls earlier rows in) or a prefix of what was there
 			// (a torn render shrinking from the end).
 			if !readable || !(strings.Contains(ownedText, currentText) || strings.HasPrefix(previousText, currentText)) {
 				return clearStopped(ErrTyping, pane)
 			}
-			if currentText == previousText {
+			// On multi-line agy composers, one C-u clears the current line's text
+			// and the next C-u deletes the now-empty line's newline, so raw rows
+			// shrink even when whitespace-stripped text is unchanged.
+			if currentText == previousText && currentRaw == previousRaw {
 				// One press may land before the redraw; two in a row means C-u is
 				// not doing anything here, and pressing on is blind.
 				if stalled++; stalled >= composerClearStallMax {
@@ -1955,6 +1969,7 @@ func (c *Client) clearWithCtrlU(ctx context.Context, session string, mine []stri
 			}
 			stalled = 0
 			previousText = currentText
+			previousRaw = currentRaw
 		}
 	}
 	return clearStopped(ErrTyping, pane)
@@ -2002,6 +2017,11 @@ func composerClearBudget(pane, message string, width int) (int, error) {
 	pressesPerRow, margin, limit := 1, composerClearMargin, composerClearAttemptsMax
 	if hermesClearBudget(pane) > 0 {
 		pressesPerRow, margin, limit = hermesClearPressesPerRow, hermesClearMargin, hermesClearAttemptsMax
+	} else if agyPhase(pane) != "" {
+		// Measured on agy 1.6.4: single logical lines and chips clear in 1 C-u,
+		// while multi-line pastes take 2 C-u presses per logical line (one for
+		// the line's text, one for the empty newline).
+		pressesPerRow = 2
 	}
 	// A message taller than the cap is still ours: clearing part of it is safe,
 	// and the next pass sees the remainder. Refusing would leave it all in place.

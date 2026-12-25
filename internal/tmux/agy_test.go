@@ -91,6 +91,64 @@ func TestAgyGuards(t *testing.T) {
 	if !agyHoldsChip(singleChip, "single long line") || agyHoldsChip(singleChip, "two\nlines") {
 		t.Fatalf("single-line paste chip handling failed")
 	}
+	// Real agy 1.6.4 single-line char-count chip: "[Pasted text #2 1538 chars]"
+	longSingle := strings.Repeat("x", 1538)
+	charChip := strings.Replace(chipPane, "[Pasted text #1 +36 lines]", "[Pasted text #2 1538 chars]", 1)
+	if !pasteChip(charChip) || !AgyChipFor(charChip, longSingle) || !ChipFor(charChip, longSingle) {
+		t.Fatalf("char-count agy paste chip was rejected")
+	}
+	if AgyChipFor(charChip, strings.Repeat("x", 900)) || AgyChipFor(strings.Replace(charChip, "1538 chars]", "1538 chars] extra", 1), longSingle) {
+		t.Fatalf("mismatched or edited char-count chip was accepted")
+	}
+	if reason := ComposerContentBlockReason(charChip, nil); reason != BlockedByPasteChip {
+		t.Fatalf("unknown agy paste chip block reason=%q, want %q", reason, BlockedByPasteChip)
+	}
+	// Real agy 1.6.4 minimal "-- INSERT --" and "-- INSERT -- ? for shortcuts" footers (no " · " model suffix).
+	for _, footer := range []string{"-- INSERT --", "-- INSERT -- ? for shortcuts"} {
+		p := strings.Replace(idle, "? for shortcuts", footer, 1)
+		if !AgyReady(p) {
+			t.Fatalf("valid agy footer %q was rejected", footer)
+		}
+	}
+	// Vim NORMAL mode, file picker, and workspace trust prompt must remain rejected.
+	for _, footer := range []string{"-- NORMAL --", "↑/↓ Navigate · enter Confirm", "↑/↓ Navigate · enter Select · tab Complete"} {
+		p := strings.Replace(idle, "? for shortcuts", footer, 1)
+		if AgyReady(p) {
+			t.Fatalf("unsafe agy footer %q was accepted", footer)
+		}
+	}
+	// Real agy 1.6.4 scrolled composer: "> ↑ 2 more lines" + visible tail.
+	longMsg := "[sender] " + strings.Repeat("alpha beta gamma delta epsilon ", 35) + "final-marker-end"
+	tailText := strings.Repeat("alpha beta gamma delta epsilon ", 12) + "final-marker-end"
+	scrolledPane := "Antigravity CLI\nready\n────────────────────\n> ↑ 2 more lines\n  " + tailText + "\n────────────────────\n-- INSERT --\nbp agy · idle\n"
+	if !agyHoldsMessageAtWidth(scrolledPane, longMsg, 80) {
+		t.Fatalf("scrolled agy composer tail was rejected")
+	}
+	if DamagedPaste(scrolledPane, []string{longMsg}) {
+		t.Fatalf("scrolled agy composer was misclassified as torn/damaged paste")
+	}
+	if agyHoldsMessageAtWidth(strings.Replace(scrolledPane, "final-marker-end", "final-marker-end user-edit", 1), longMsg, 80) {
+		t.Fatalf("scrolled agy composer with appended user edit was accepted")
+	}
+	// Real agy 1.6.4 emoji/variation-selector lossy render ("✍️" dropped, "‼️" -> "‼").
+	emojiMsg := "[whatsapp] [WA-TETIK:probot x wattos|Ben#2A2BF6A3] ✅ ✍️ 🚀 Merhaba uzun mesaj ‼️"
+	emojiRendered := "[whatsapp] [WA-TETIK:probot x wattos|Ben#2A2BF6A3] ✅   🚀\n  Merhaba uzun mesaj ‼"
+	emojiPane := "Antigravity CLI\nready\n────────────────────\n> " + emojiRendered + "\n────────────────────\n-- INSERT --   Gemini 4 Neon · high\nbp agy · idle\n"
+	if !agyHoldsMessage(emojiPane, emojiMsg) || !ExactPaste(emojiPane, []string{emojiMsg}) {
+		t.Fatalf("lossy emoji agy render was rejected")
+	}
+	if DamagedPaste(emojiPane, []string{emojiMsg}) {
+		t.Fatalf("lossy emoji agy render was misclassified as damaged paste")
+	}
+	if agyHoldsMessage(strings.Replace(emojiPane, "‼", "‼ user edit", 1), emojiMsg) {
+		t.Fatalf("emoji message with appended user edit was accepted")
+	}
+	// Real agy 1.6.4 tab expansion (\t -> 4 spaces) and NBSP (\u00a0 -> space).
+	tabMsg := "col1\tcol2\u00a0col3\n  indented   line"
+	tabPane := "Antigravity CLI\nready\n────────────────────\n> col1    col2 col3\n    indented   line\n────────────────────\n-- INSERT --\nbp agy · idle\n"
+	if !agyHoldsMessage(tabPane, tabMsg) {
+		t.Fatalf("tab/nbsp agy render was rejected")
+	}
 }
 
 // Vary the terminal state between quiet checks, paste and Enter. These
@@ -98,6 +156,8 @@ func TestAgyGuards(t *testing.T) {
 func TestAgySendTransitions(t *testing.T) {
 	const msg = "[source] test message"
 	msgMulti := "[source] " + strings.Repeat("line\n", 35) + "end"
+	msgLong := "[source] " + strings.Repeat("x", 1200)
+	msgEmoji := "[whatsapp] [WA-TETIK:probot x wattos] ✅ ✍️ 🚀 Merhaba uzun Türkçe mesaj ‼️"
 	for _, tc := range []struct {
 		name, sendMsg, draft, afterPaste, afterEnter string
 		wantPaste, wantEnter                         int
@@ -114,11 +174,17 @@ func TestAgySendTransitions(t *testing.T) {
 		{"switched process", msg, "", "shell", "cleared", 1, 0, ErrUnverified},
 		{"edited spaces", msg, "", "spacing", "cleared", 1, 0, ErrUnverified},
 		{"changed input", msg, "", "edited", "cleared", 1, 0, ErrUnverified},
+		{"paste never visible", msg, "", "empty", "cleared", 1, 0, ErrPasteNotVisible},
 		{"paste chip matching line count", msgMulti, "", "chip-36", "working-cancel", 1, 1, nil},
+		{"paste chip matching char count", msgLong, "", "chip-chars", "working-cancel", 1, 1, nil},
 		{"paste chip wrong line count", msgMulti, "", "chip-10", "working-cancel", 1, 0, ErrUnverified},
 		{"paste chip with extra text", msgMulti, "", "chip-extra", "working-cancel", 1, 0, ErrUnverified},
+		{"minimal insert footer after paste", msg, "", "insert-only", "cleared", 1, 1, nil},
+		{"emoji lossy render after paste", msgEmoji, "", "emoji-lossy", "working-cancel", 1, 1, nil},
 		{"delayed paste render settles", msg, "", "delayed", "cleared", 1, 1, nil},
-		{"stale frame after enter", msg, "", "idle", "held", 1, 1, ErrUnverified},
+		{"partial paste fills then submits", msg, "", "partial-fill", "cleared", 1, 1, nil},
+		{"swallowed first enter retries and delivers", msg, "", "idle", "retry-once", 1, 2, nil},
+		{"held after all enter retries", msg, "", "idle", "held", 1, 3, ErrUnverified},
 		{"lost status after enter", msg, "", "idle", "unknown", 1, 1, ErrUnverified},
 		{"active after enter", msg, "", "idle", "working", 1, 1, nil},
 		{"active after enter with esc to cancel footer", msg, "", "idle", "working-cancel", 1, 1, nil},
@@ -165,7 +231,15 @@ func TestAgySendTransitions(t *testing.T) {
 					}
 					if enters > 0 {
 						phase = tc.afterEnter
-						if phase != "held" {
+						if phase == "retry-once" {
+							if enters == 1 {
+								phase = "idle"
+								draft = tc.sendMsg
+							} else {
+								phase = "working-cancel"
+								draft = ""
+							}
+						} else if phase != "held" {
 							draft = ""
 						}
 					}
@@ -176,9 +250,23 @@ func TestAgySendTransitions(t *testing.T) {
 					case "working-cancel":
 						phase = "working"
 						footer = "-- INSERT -- esc to cancel   Gemini 4 Neon · high"
+					case "insert-only":
+						phase = "idle"
+						footer = "-- INSERT --"
+					case "emoji-lossy":
+						phase = "idle"
+						draft = strings.ReplaceAll(strings.ReplaceAll(tc.sendMsg, "✍️", "  "), "‼️", "‼")
+						footer = "-- INSERT --   Gemini 4 Neon · high"
+					case "empty":
+						phase = "idle"
+						draft = ""
 					case "chip-36":
 						phase = "idle"
 						draft = "[Pasted text #1 +36 lines]"
+						footer = "-- INSERT --   Gemini 4 Neon · high"
+					case "chip-chars":
+						phase = "idle"
+						draft = "[Pasted text #1 1209 chars]"
 						footer = "-- INSERT --   Gemini 4 Neon · high"
 					case "chip-10":
 						phase = "idle"
@@ -192,6 +280,11 @@ func TestAgySendTransitions(t *testing.T) {
 						phase = "idle"
 						if postPasteCaptures == 1 {
 							draft = ""
+						}
+					case "partial-fill":
+						phase = "idle"
+						if postPasteCaptures == 1 {
+							draft = tc.sendMsg[:10]
 						}
 					case "held", "cleared", "shell", "newpid":
 						phase = "idle"
@@ -213,5 +306,176 @@ func TestAgySendTransitions(t *testing.T) {
 				t.Fatalf("got paste=%d Enter=%d err=%v, want %d/%d %v", pastes, enters, err, tc.wantPaste, tc.wantEnter, tc.want)
 			}
 		})
+	}
+}
+
+func TestAgyTornPasteRepairAndRecovery(t *testing.T) {
+	msg := "[source] this is a sufficiently long message that must be repaired cleanly if the first paste loses a character"
+	torn := msg[:45] + msg[46:]
+	var pastes, enters, clears int
+	var draft string
+	c := New()
+	c.Sleep = func(time.Duration) {}
+	c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "display-message":
+			if args[len(args)-1] == "#{pane_width}" {
+				return []byte("120"), nil
+			}
+			return []byte("agy"), nil
+		case "list-panes":
+			return []byte("1\tagy\t123\n"), nil
+		case "list-clients", "load-buffer":
+			return nil, nil
+		case "paste-buffer":
+			pastes++
+			if pastes == 1 {
+				draft = torn
+			} else {
+				draft = msg
+			}
+			return nil, nil
+		case "send-keys":
+			switch args[len(args)-1] {
+			case "C-u":
+				clears++
+				draft = ""
+			case "Enter":
+				enters++
+				draft = ""
+			default:
+				t.Fatalf("unexpected key %v", args)
+			}
+			return nil, nil
+		case "capture-pane":
+			return []byte("Antigravity CLI\nready\n────────────────────\n> " + draft + "\n────────────────────\n-- INSERT --\nbp agy · idle\n"), nil
+		default:
+			t.Fatalf("unexpected tmux operation %v", args)
+			return nil, nil
+		}
+	}
+	if err := c.Send(context.Background(), "test", msg); err != nil {
+		t.Fatalf("torn paste repair failed: %v", err)
+	}
+	if pastes != 2 || clears != 1 || enters != 1 {
+		t.Fatalf("pastes=%d clears=%d enters=%d, want 2/1/1", pastes, clears, enters)
+	}
+}
+
+func TestAgyStuckSubmitAndClearMultilineAndChips(t *testing.T) {
+	// 1. SubmitStuck and ClearStuckChip on agy paste chips (+lines and chars)
+	msgMulti := "[source] " + strings.Repeat("line\n", 14) + "end"
+	msgLong := "[source] " + strings.Repeat("z", 1200)
+	for _, tc := range []struct {
+		name, chip, text string
+	}{
+		{"multiline chip", "[Pasted text #1 +15 lines]", msgMulti},
+		{"char chip", "[Pasted text #2 1209 chars]", msgLong},
+	} {
+		t.Run("submit_"+tc.name, func(t *testing.T) {
+			draft := tc.chip
+			enters := 0
+			c := New()
+			c.Sleep = func(time.Duration) {}
+			c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "display-message":
+					return []byte("agy"), nil
+				case "send-keys":
+					if args[len(args)-1] == "Enter" {
+						enters++
+						draft = ""
+					}
+					return nil, nil
+				case "capture-pane":
+					phase, footer := "idle", "-- INSERT --"
+					if draft == "" {
+						phase, footer = "working", "-- INSERT -- esc to cancel   Gemini 4 Neon · high"
+					}
+					return []byte("Antigravity CLI\nready\n────────────────────\n> " + draft + "\n────────────────────\n" + footer + "\nbp agy · " + phase + "\n"), nil
+				default:
+					return nil, nil
+				}
+			}
+			submitted, err := c.SubmitStuckChip(context.Background(), "test", tc.text)
+			if err != nil || !submitted || enters != 1 {
+				t.Fatalf("submitted=%v err=%v enters=%d", submitted, err, enters)
+			}
+		})
+		t.Run("clear_"+tc.name, func(t *testing.T) {
+			draft := tc.chip
+			clears := 0
+			c := New()
+			c.Sleep = func(time.Duration) {}
+			c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "display-message":
+					return []byte("agy"), nil
+				case "list-clients":
+					return nil, nil
+				case "send-keys":
+					if args[len(args)-1] == "C-u" {
+						clears++
+						draft = ""
+					}
+					return nil, nil
+				case "capture-pane":
+					return []byte("Antigravity CLI\nready\n────────────────────\n> " + draft + "\n────────────────────\n-- INSERT --\nbp agy · idle\n"), nil
+				default:
+					return nil, nil
+				}
+			}
+			cleared, err := c.ClearStuckChip(context.Background(), "test", tc.text)
+			if err != nil || !cleared || clears != 1 {
+				t.Fatalf("cleared=%v err=%v clears=%d", cleared, err, clears)
+			}
+		})
+	}
+
+	// 2. Multi-line C-u clearing in agy 1.6.4 takes 2 C-u per logical line
+	// (first deletes line text leaving an empty row, second deletes the newline).
+	multi := "[source] first line of multi-line message\nsecond line content\nthird line content"
+	lines := strings.Split(multi, "\n")
+	clears := 0
+	c := New()
+	c.Sleep = func(time.Duration) {}
+	c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "display-message":
+			if args[len(args)-1] == "#{pane_width}" {
+				return []byte("80"), nil
+			}
+			return []byte("agy"), nil
+		case "list-clients":
+			return nil, nil
+		case "send-keys":
+			if args[len(args)-1] == "C-u" {
+				clears++
+				if len(lines) > 0 {
+					if lines[len(lines)-1] != "" {
+						lines[len(lines)-1] = ""
+					} else if len(lines) > 1 {
+						lines = lines[:len(lines)-1]
+					}
+				}
+			}
+			return nil, nil
+		case "capture-pane":
+			body := "> " + lines[0]
+			for _, l := range lines[1:] {
+				if l == "" {
+					body += "\n"
+				} else {
+					body += "\n  " + l
+				}
+			}
+			return []byte("Antigravity CLI\nready\n────────────────────\n" + body + "\n────────────────────\n-- INSERT --\nbp agy · idle\n"), nil
+		default:
+			return nil, nil
+		}
+	}
+	cleared, err := c.ClearDelivered(context.Background(), "test", []string{multi})
+	if err != nil || !cleared || clears != 5 {
+		t.Fatalf("multiline agy clear: cleared=%v err=%v clears=%d (want 5)", cleared, err, clears)
 	}
 }

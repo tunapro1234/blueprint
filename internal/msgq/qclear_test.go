@@ -30,7 +30,7 @@ func (e *eraseTarget) RequireAgentPane(context.Context, string) error {
 }
 
 func (e *eraseTarget) ClearStuckChip(_ context.Context, _ string, text string) (bool, error) {
-	if bptmux.Busy(e.pane) || !bptmux.ClaudeChipFor(e.pane, text) {
+	if bptmux.Busy(e.pane) || !bptmux.ChipFor(e.pane, text) {
 		return false, nil
 	}
 	e.chipErases++

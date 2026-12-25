@@ -420,7 +420,7 @@ func (u unit) holdsChip(pane string) bool {
 	if u.batch() && !u.alone {
 		return false
 	}
-	return bptmux.ClaudeChipFor(pane, u.wire)
+	return bptmux.ChipFor(pane, u.wire)
 }
 
 // unitOf forms the unit a NoRepaste record belongs to. For a combined paste it

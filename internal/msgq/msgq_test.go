@@ -45,7 +45,7 @@ func (f *fakeTarget) SubmitStuckChip(_ context.Context, _ string, text string) (
 	if bptmux.Busy(f.pane) {
 		return false, bptmux.ErrBusy
 	}
-	if !bptmux.ClaudeChipFor(f.pane, text) {
+	if !bptmux.ChipFor(f.pane, text) {
 		return false, nil
 	}
 	f.chipEnters++

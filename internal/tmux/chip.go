@@ -48,10 +48,16 @@ func ClaudeChipFor(pane, text string) bool {
 	return lines == len(lineBreak.FindAllString(text, -1))
 }
 
-// SubmitStuckChip is SubmitStuck for a paste Claude collapsed into a chip:
-// one Enter when the composer holds only a chip that ClaudeChipFor accepts for
-// text, with every other refusal of SubmitStuck. Its answers are SubmitStuck's,
-// so an Enter the screen has not shown yet is ErrSubmitUnconfirmed.
+// ChipFor reports whether a Claude or Antigravity composer holds nothing but a
+// single collapsed paste chip whose count matches text.
+func ChipFor(pane, text string) bool {
+	return ClaudeChipFor(pane, text) || AgyChipFor(pane, text)
+}
+
+// SubmitStuckChip is SubmitStuck for a paste Claude or Antigravity collapsed
+// into a chip: one Enter when the composer holds only a chip that ChipFor
+// accepts for text, with every other refusal of SubmitStuck. Its answers are
+// SubmitStuck's, so an Enter the screen has not shown yet is ErrSubmitUnconfirmed.
 func (c *Client) SubmitStuckChip(ctx context.Context, session, text string) (bool, error) {
 	if err := messagetext.Validate(text); err != nil {
 		return false, err
@@ -69,7 +75,7 @@ func (c *Client) SubmitStuckChip(ctx context.Context, session, text string) (boo
 	if Busy(pane) {
 		return false, ErrBusy
 	}
-	if !ClaudeChipFor(pane, text) {
+	if !ChipFor(pane, text) {
 		return false, nil
 	}
 	return c.pressStuckEnter(ctx, session)
@@ -84,17 +90,16 @@ var ErrNotCleared = errors.New("composer is not empty after the erase; nothing m
 // settle window to redraw; looking again presses nothing.
 const chipClearReads = 5
 
-// ClearStuckChip erases bp's own paste that Claude collapsed into a chip, for
-// an operator who has decided it must not be delivered (bp qclear). It presses
-// C-u once, never Escape, and only when the composer holds nothing but a chip
-// that ClaudeChipFor accepts for text, the pane is idle, shows no dialog and
-// no client is typing into it. It then reads the screen until the box is
-// empty. When it stays filled the answer is ErrNotCleared and no second key
-// goes in.
+// ClearStuckChip erases bp's own paste that Claude or Antigravity collapsed
+// into a chip, for an operator who has decided it must not be delivered
+// (bp qclear). It presses C-u once, never Escape, and only when the composer
+// holds nothing but a chip that ChipFor accepts for text, the pane is idle,
+// shows no dialog and no client is typing into it. It then reads the screen
+// until the box is empty. When it stays filled the answer is ErrNotCleared and
+// no second key goes in.
 //
-// One C-u removes the whole chip: measured on Claude Code 2.1.332 with the vim
-// editor mode in INSERT and in NORMAL mode, and a character typed afterwards
-// showed alone in the box, so no hidden text was left behind (2026-11-28).
+// One C-u removes the whole chip: measured on Claude Code 2.1.332 (INSERT and
+// NORMAL vim modes) and Antigravity CLI 1.6.4 (both +K lines and K chars chips).
 func (c *Client) ClearStuckChip(ctx context.Context, session, text string) (bool, error) {
 	if err := messagetext.Validate(text); err != nil {
 		return false, err
@@ -112,7 +117,7 @@ func (c *Client) ClearStuckChip(ctx context.Context, session, text string) (bool
 	if Busy(pane) {
 		return false, ErrBusy
 	}
-	if !ClaudeChipFor(pane, text) {
+	if !ChipFor(pane, text) {
 		return false, nil
 	}
 	activity, err := c.clientActivity(ctx, session)

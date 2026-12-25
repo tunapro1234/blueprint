@@ -261,3 +261,51 @@ func TestCodexWitnessRejectsQuotedAndTruncatedMessages(t *testing.T) {
 		t.Fatal("full inbound message not witnessed")
 	}
 }
+
+func TestAgyWitnessReadsUserInputAndRejectsModelQuotes(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "transcript_full.jsonl")
+	msg := "[server-main] please inspect server-necati-agy composer delivery\nsecond line of the note"
+	now := time.Now().UTC()
+	write := func(path string, rows ...map[string]any) {
+		var lines []string
+		for _, row := range rows {
+			data, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, string(data))
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapped := "<USER_REQUEST>\n" + msg + "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-25T13:00:00+03:00.\n</ADDITIONAL_METADATA>"
+	// Model response, tool output, truncated text, or older copy must never witness delivery.
+	write(full,
+		map[string]any{"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": now.Format(time.RFC3339), "content": wrapped},
+		map[string]any{"step_index": 1, "source": "MODEL", "type": "GENERIC", "created_at": now.Format(time.RFC3339), "content": wrapped},
+		map[string]any{"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": now.Add(-10 * time.Minute).Format(time.RFC3339), "content": wrapped},
+		map[string]any{"step_index": 3, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": now.Format(time.RFC3339), "content": "<USER_REQUEST>\n" + msg[:30] + "\n</USER_REQUEST>"},
+	)
+	if agyDeliveredIn(full, msg, now) {
+		t.Fatal("false witness for model/old/truncated agy records")
+	}
+	// Real explicit USER_INPUT after since witnesses delivery (including trailing space from NeutralizeTrailingMention).
+	write(full,
+		map[string]any{"step_index": 4, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": now.Add(5 * time.Second).Format(time.RFC3339), "content": wrapped},
+	)
+	if !agyDeliveredIn(full, msg, now) || !agyDeliveredIn(full, msg+" ", now) {
+		t.Fatal("real agy USER_INPUT was not witnessed")
+	}
+	// Fallback to sibling transcript.jsonl when transcript_full.jsonl is absent.
+	compactDir := t.TempDir()
+	missingFull := filepath.Join(compactDir, "transcript_full.jsonl")
+	compact := filepath.Join(compactDir, "transcript.jsonl")
+	write(compact,
+		map[string]any{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": now.Add(5 * time.Second).Format(time.RFC3339), "content": wrapped},
+	)
+	if !agyDeliveredIn(missingFull, msg, now) {
+		t.Fatal("fallback to agy transcript.jsonl failed")
+	}
+}

@@ -247,11 +247,11 @@ func (q *Queue) ClearLeftover(ctx context.Context, target Target, id string, opt
 		switch {
 		case exact:
 			check("composer holds this message", true, "verbatim, nothing else")
-		case bptmux.ClaudeChipFor(pane, wire) && combined && q.leftoverOtherUnresolved(message.To, members):
+		case bptmux.ChipFor(pane, wire) && combined && q.leftoverOtherUnresolved(message.To, members):
 			check("composer holds this message", false, "a paste chip with this line count, but another paste to this target is unresolved, so the chip cannot be told apart")
-		case bptmux.ClaudeChipFor(pane, wire):
+		case bptmux.ChipFor(pane, wire):
 			result.Chip = true
-			check("composer holds this message", true, "one paste chip with this message's line count, nothing else")
+			check("composer holds this message", true, "one paste chip matching this message, nothing else")
 		case bptmux.ComposerEmpty(pane):
 			check("composer holds this message", false, "the composer is empty")
 		default:

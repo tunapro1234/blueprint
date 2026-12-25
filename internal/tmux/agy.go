@@ -6,9 +6,20 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf16"
 )
 
-var agyChipLabel = regexp.MustCompile(`^\[Pastedtext#\d+(?:\+(\d+)lines?)?\]$`)
+// agy 1.5/1.6 collapses large pastes into:
+//   - "[Pasted text #N +K lines]" (multi-line; K counts total lines, or line breaks)
+//   - "[Pasted text #N K chars]"  (single-line >1000 chars; K counts chars)
+//   - "[Pasted text #N]"          (bare single-line form)
+var agyChipLabel = regexp.MustCompile(`^\[Pasted\s+text\s+#\d+(?:\s+\+(\d+)\s+lines?|\s+(\d+)\s+chars?)?\]$`)
+
+// agy 1.6 renders a scrolled composer viewport with "↑ N more lines" on the
+// first interior row (and "↓ N more lines" when scrolled above the end).
+var agyScrollMark = regexp.MustCompile(`^([↑↓])\s*(\d+)\s+more\s+lines?$`)
 
 // AgyValueFlags is shared by batch detection and the launch record parser.
 // In particular, "login" after --project or -i is data, not a subcommand.
@@ -117,7 +128,8 @@ func agyComposerBox(pane string) (string, int, bool) {
 			break
 		}
 		lower := strings.ToLower(raw)
-		if strings.Contains(lower, "enter to") || strings.Contains(lower, "approve") || strings.Contains(lower, "allow once") {
+		if strings.Contains(lower, "enter to") || strings.Contains(lower, "enter confirm") || strings.Contains(lower, "enter select") ||
+			strings.Contains(lower, "approve") || strings.Contains(lower, "allow once") || strings.Contains(lower, "tab complete") || strings.Contains(lower, "navigate") {
 			return "", -1, false
 		}
 		// While agy is generating a turn right after submit, its normal footer
@@ -129,7 +141,8 @@ func agyComposerBox(pane string) (string, int, bool) {
 		if strings.Contains(lower, "esc") && !workingCancel {
 			return "", -1, false
 		}
-		if raw != "" && !strings.HasPrefix(raw, "? for shortcuts") && !strings.Contains(raw, " · ") && !workingCancel {
+		insertFooter := raw == "-- INSERT --" || strings.HasPrefix(raw, "-- INSERT -- ")
+		if raw != "" && !strings.HasPrefix(raw, "? for shortcuts") && !insertFooter && !strings.Contains(raw, " · ") && !workingCancel {
 			return "", -1, false
 		}
 	}
@@ -142,6 +155,7 @@ func agyComposerBox(pane string) (string, int, bool) {
 			return "", -1, false
 		}
 		body := make([]string, 0, bottom-top)
+		nonEmpty := false
 		for i := top + 1; i < bottom; i++ {
 			line := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], ""))
 			if i == top+1 {
@@ -150,9 +164,15 @@ func agyComposerBox(pane string) (string, int, bool) {
 				}
 				line = strings.TrimSpace(string([]rune(line)[1:]))
 			}
+			if line != "" {
+				nonEmpty = true
+			}
 			body = append(body, line)
 		}
-		return strings.TrimSpace(strings.Join(body, "\n")), top, true
+		if !nonEmpty {
+			return "", top, true
+		}
+		return strings.Join(body, "\n"), top, true
 	}
 	return "", -1, false
 }
@@ -165,53 +185,364 @@ func AgyReady(pane string) bool {
 	return ok
 }
 
+// agyBoxScrollMarks inspects the first and last interior rows of an agy
+// composer box for agy 1.6's scroll indicators ("↑ N more lines" / "↓ N more lines").
+func agyBoxScrollMarks(box string) (above, below int) {
+	if box == "" {
+		return 0, 0
+	}
+	rows := strings.Split(box, "\n")
+	if m := agyScrollMark.FindStringSubmatch(strings.TrimSpace(rows[0])); m != nil && m[1] == "↑" {
+		if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
+			above = n
+		}
+	}
+	if m := agyScrollMark.FindStringSubmatch(strings.TrimSpace(rows[len(rows)-1])); m != nil && m[1] == "↓" {
+		if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
+			below = n
+		}
+	}
+	return above, below
+}
+
+func agyBoxScrolled(pane, box string) bool {
+	if agyPhase(pane) == "" {
+		return false
+	}
+	above, below := agyBoxScrollMarks(box)
+	return above > 0 || below > 0
+}
+
+func agyPasteChip(pane string) bool {
+	if agyPhase(pane) == "" {
+		return false
+	}
+	box, _, ok := agyComposerBox(pane)
+	return ok && agyChipLabel.MatchString(strings.TrimSpace(box))
+}
+
+// agyConsumeRow matches one visual composer row against remaining message text.
+// Tabs in remaining match a run of 1..8 spaces (measured on agy 1.6.4, which
+// renders \t as 4 spaces), and NBSP (\u00a0) matches a regular space, while
+// literal ASCII spaces must still match strictly.
+func agyConsumeRow(remaining, row string) (string, bool) {
+	if strings.HasPrefix(remaining, row) {
+		return strings.TrimLeftFunc(strings.TrimPrefix(remaining, row), unicode.IsSpace), true
+	}
+	if !strings.ContainsRune(remaining, '\t') && !strings.ContainsRune(remaining, '\u00a0') {
+		return "", false
+	}
+	remRunes, rowRunes := []rune(remaining), []rune(row)
+	ri, wi := 0, 0
+	for wi < len(rowRunes) {
+		if ri >= len(remRunes) {
+			return "", false
+		}
+		if remRunes[ri] == '\t' {
+			spaces := 0
+			for wi < len(rowRunes) && rowRunes[wi] == ' ' && spaces < 8 {
+				wi++
+				spaces++
+			}
+			if spaces == 0 {
+				return "", false
+			}
+			ri++
+			continue
+		}
+		if remRunes[ri] == '\u00a0' && rowRunes[wi] == ' ' {
+			ri++
+			wi++
+			continue
+		}
+		if remRunes[ri] != rowRunes[wi] {
+			return "", false
+		}
+		ri++
+		wi++
+	}
+	return strings.TrimLeftFunc(string(remRunes[ri:]), unicode.IsSpace), true
+}
+
+func isWideOrJoiner(r rune) bool {
+	switch {
+	case r == 0xFE0F || r == 0x200D:
+		return true
+	case r >= 0x1F000 && r <= 0x1FAFF:
+		return true
+	case r >= 0x2600 && r <= 0x27BF:
+		return true
+	case r == 0x203C || r == 0x2049: // double exclamation / interrobang (‼️ ⁉️)
+		return true
+	case r >= 0x1100 && r <= 0x11FF, r >= 0x2E80 && r <= 0xA4CF:
+		return true
+	case r >= 0xAC00 && r <= 0xD7A3, r >= 0xF900 && r <= 0xFAFF:
+		return true
+	}
+	return false
+}
+
+func stripVariationSelectors(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == 0xFE0F || r == 0x200D {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func stripWideRunes(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isWideOrJoiner(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// agyHasLossyGlyphs reports whether text contains characters agy's terminal
+// renderer may drop or shift column accounting on (emoji, variation selectors,
+// CJK, or U+203C/U+2049 with variation selector — measured on agy 1.6.4 where
+// "✍️" disappeared into spaces and "‼️" lost U+FE0F).
+func agyHasLossyGlyphs(text string) bool {
+	if hasWideRunes(text) {
+		return true
+	}
+	for _, r := range text {
+		if r == 0x203C || r == 0x2049 {
+			return true
+		}
+	}
+	return false
+}
+
+// agyWideRuneMatch accepts an agy render of a message carrying emoji/wide
+// glyphs when every non-wide character still matches (never allowing extra
+// user-appended text).
+func agyWideRuneMatch(box, message string) bool {
+	if !agyHasLossyGlyphs(message) {
+		return false
+	}
+	got, want := stripSpace(box), stripSpace(message)
+	if got == "" || want == "" {
+		return false
+	}
+	if stripVariationSelectors(got) == stripVariationSelectors(want) {
+		return true
+	}
+	gotPlain, wantPlain := stripWideRunes(got), stripWideRunes(want)
+	if gotPlain != "" && gotPlain == wantPlain {
+		return true
+	}
+	gRunes, wRunes := []rune(gotPlain), []rune(wantPlain)
+	if len([]rune(got)) >= pasteRelatedMin && len(gRunes) <= len(wRunes) && relatedPaste(got, want) {
+		// Allow a narrow wrap column-shift overwrite (1-4 chars) without
+		// accepting appended user edits.
+		if commonPrefix(gRunes, wRunes)+commonSuffix(gRunes, wRunes) >= len(gRunes)-4 {
+			return true
+		}
+	}
+	return false
+}
+
+// agyComposerTailMatches recognizes an agy scrolled composer viewport
+// ("> ↑ K more lines" followed by the visible tail rows of message).
+func agyComposerTailMatches(pane, message string, paneWidth int) bool {
+	if agyPhase(pane) == "" {
+		return false
+	}
+	box, _, ok := agyComposerBox(pane)
+	if !ok || box == "" {
+		return false
+	}
+	above, below := agyBoxScrollMarks(box)
+	if above <= 0 || below > 0 {
+		return false
+	}
+	rows := strings.Split(box, "\n")
+	if len(rows) < 2 {
+		return false
+	}
+	tailRows := rows[1:]
+	// Drop any trailing blank lines only for measuring the visible tail text.
+	tail := strings.TrimSpace(strings.Join(tailRows, "\n"))
+	got, want := stripSpace(tail), stripSpace(message)
+	if len([]rune(got)) < pasteRelatedMin || strings.HasPrefix(want, got) {
+		return false
+	}
+	matched := strings.HasSuffix(want, got)
+	if !matched && agyHasLossyGlyphs(message) {
+		gotV, wantV := stripVariationSelectors(got), stripVariationSelectors(want)
+		gotP, wantP := stripWideRunes(got), stripWideRunes(want)
+		matched = (gotV != "" && strings.HasSuffix(wantV, gotV)) ||
+			(gotP != "" && strings.HasSuffix(wantP, gotP))
+	}
+	if !matched {
+		return false
+	}
+	if paneWidth > 0 {
+		expectedRows, err := wrappedMessageRows(message, paneWidth)
+		if err != nil || expectedRows <= len(tailRows) {
+			return false
+		}
+	}
+	return true
+}
+
 // Only visual row boundaries may split words or hide spaces. Preserve
 // all interior spaces on each row, including those in pasted code.
 func agyHoldsMessage(pane, message string) bool {
+	return agyHoldsMessageAtWidth(pane, message, 0)
+}
+
+func agyHoldsMessageAtWidth(pane, message string, paneWidth int) bool {
 	box, top, ok := agyComposerBox(pane)
-	if !ok || box == "" || pasteChip(pane) || composerBoxScrolled(pane, box, top) {
+	if !ok || box == "" || pasteChip(pane) {
 		return false
 	}
-	remaining := strings.TrimSpace(message)
-	for _, row := range strings.Split(box, "\n") {
-		if !strings.HasPrefix(remaining, row) {
-			return false
-		}
-		remaining = strings.TrimLeft(strings.TrimPrefix(remaining, row), " \r\n\t")
+	if above, below := agyBoxScrollMarks(box); above > 0 || below > 0 {
+		return agyComposerTailMatches(pane, message, paneWidth)
 	}
-	return remaining == ""
+	if composerBoxScrolled(pane, box, top) {
+		return false
+	}
+	trimmedBox := strings.TrimRight(box, "\n")
+	remaining := strings.TrimSpace(message)
+	strictOK := true
+	for _, row := range strings.Split(trimmedBox, "\n") {
+		var ok bool
+		remaining, ok = agyConsumeRow(remaining, row)
+		if !ok {
+			strictOK = false
+			break
+		}
+	}
+	if strictOK && remaining == "" {
+		return true
+	}
+	return agyWideRuneMatch(trimmedBox, message)
+}
+
+// agyTrailingBlankRows returns how many trailing empty lines sit at the end of
+// an agy composer box (e.g. when a paste-folded Enter inserted a literal
+// newline instead of submitting).
+func agyTrailingBlankRows(box string) int {
+	if box == "" {
+		return 0
+	}
+	rows := strings.Split(box, "\n")
+	n := 0
+	for i := len(rows) - 1; i >= 0 && rows[i] == ""; i-- {
+		n++
+	}
+	return n
+}
+
+func utf16Len(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+// AgyChipFor reports whether an idle agy composer holds nothing but a single
+// collapsed paste chip ("[Pasted text #N]", "[Pasted text #N +K lines]", or
+// "[Pasted text #N K chars]") whose line or character count matches message.
+func AgyChipFor(pane, message string) bool {
+	if agyPhase(pane) != "idle" {
+		return false
+	}
+	return agyHoldsChip(pane, message)
 }
 
 // agyHoldsChip reports whether an agy composer holds nothing but a single
-// collapsed paste chip ("[Pasted text #N]" or "[Pasted text #N +K lines]")
-// whose line count matches message. Only consulted immediately after sendAgy
-// pasted into a verified-empty composer with no client activity.
+// collapsed paste chip ("[Pasted text #N]", "[Pasted text #N +K lines]", or
+// "[Pasted text #N K chars]") whose line or character count matches message.
 func agyHoldsChip(pane, message string) bool {
 	box, top, ok := agyComposerBox(pane)
 	if !ok || box == "" || composerBoxScrolled(pane, box, top) {
 		return false
 	}
-	match := agyChipLabel.FindStringSubmatch(stripSpace(box))
+	match := agyChipLabel.FindStringSubmatch(strings.TrimSpace(box))
 	if match == nil {
 		return false
 	}
 	newlines := len(lineBreak.FindAllString(message, -1))
-	if match[1] == "" {
-		return newlines == 0
+	if match[1] != "" {
+		n, err := strconv.Atoi(match[1])
+		if err != nil || n <= 0 {
+			return false
+		}
+		// agy 1.5/1.6 counts total lines (line breaks + 1, e.g. 35 newlines -> "+36 lines");
+		// also accept Claude-style line break count.
+		return n == newlines || n == newlines+1
 	}
-	n, err := strconv.Atoi(match[1])
-	if err != nil || n <= 0 {
-		return false
+	if match[2] != "" {
+		n, err := strconv.Atoi(match[2])
+		if err != nil || n <= 0 {
+			return false
+		}
+		// agy 1.6 collapses single-line pastes >1000 chars into "[Pasted text #N K chars]".
+		trimmed := strings.TrimRight(message, " ")
+		return n == len([]rune(message)) || n == utf16Len(message) || n == len(message) ||
+			(trimmed != message && (n == len([]rune(trimmed)) || n == utf16Len(trimmed) || n == len(trimmed)))
 	}
-	// agy 1.5.x counts total lines (line breaks + 1, e.g. 35 newlines -> "+36 lines");
-	// also accept Claude-style line break count.
-	return n == newlines || n == newlines+1
+	return newlines == 0
 }
 
-// sendAgy only owns the paste made here, and only while the same process
-// shows that exact input (or its matching collapsed paste chip) in an idle
-// editor. Once paste was attempted there is no safe retry or automatic cleanup
-// without a transcript witness.
+// agyWaitForPaste waits up to pasteFillAttempts settle windows for a freshly
+// pasted message to become visible and settle in an agy composer. Unlike the
+// old loop that broke as soon as box != "", this keeps waiting while the paste
+// is still arriving (prefix) or during a staged render (one extra look before
+// concluding damage, matching Claude's checkPaste).
+func (c *Client) agyWaitForPaste(ctx context.Context, session, message string, paneWidth int, sameProcess func() bool) (pane string, ok, sawText bool) {
+	for attempt := 0; attempt <= pasteFillAttempts; attempt++ {
+		c.Sleep(composerSettleWindow)
+		pane, ok = c.composerStable(ctx, session)
+		if !ok || paneDialog(pane) || Busy(pane) || !sameProcess() {
+			return pane, ok, sawText
+		}
+		if !AgyReady(pane) {
+			// Transient redraw frame (e.g. footer repainting): keep waiting.
+			continue
+		}
+		if agyHoldsMessageAtWidth(pane, message, paneWidth) || agyHoldsChip(pane, message) {
+			return pane, true, true
+		}
+		box, _, readable := agyComposerBox(pane)
+		if !readable || box == "" {
+			continue
+		}
+		sawText = true
+		got, want := stripSpace(box), stripSpace(message)
+		if strings.HasPrefix(want, got) || attempt == 0 {
+			continue
+		}
+		return pane, true, true
+	}
+	return pane, ok, sawText
+}
+
+// agyRecoverTrailingNewlines mirrors recoverTrailingNewlines for agy: if a
+// paste-folded Enter inserted literal trailing blank lines instead of
+// submitting, erase only those blank lines with BSpace and re-verify exact
+// ownership before allowing one final Enter.
+func (c *Client) agyRecoverTrailingNewlines(ctx context.Context, target, session, message string, paneWidth, count int, sameProcess func() bool) bool {
+	for i := 0; i < count; i++ {
+		_, _ = c.run(ctx, nil, "send-keys", "-t", target, "BSpace")
+		c.Sleep(submitBackspaceDelay)
+	}
+	pane, ok := c.composerStable(ctx, session)
+	if !ok || !AgyReady(pane) || paneDialog(pane) || Busy(pane) || !sameProcess() {
+		return false
+	}
+	box, _, readable := agyComposerBox(pane)
+	return readable && agyTrailingBlankRows(box) == 0 && agyHoldsMessageAtWidth(pane, message, paneWidth)
+}
+
+// sendAgy owns only the paste made here, while the same agy process holds our
+// exact text (verbatim, scrolled tail, wide-rune equivalent, or matching paste
+// chip) in an idle editor. It mirrors Claude's battle-tested reliability path:
+// bounded fill/staged-render wait, one-time repair of our own torn paste before
+// Enter, guarded Enter retries with trailing-newline BSpace recovery, and a
+// quiet settle window for late TUI repaints.
 func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 	proc, err := c.PaneProcess(ctx, session)
 	if err != nil || proc.Command != "agy" || proc.PID <= 0 {
@@ -241,34 +572,108 @@ func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 	if !sameProcess() {
 		return ErrNotAgent
 	}
+	paneWidth, _ := c.paneWidth(ctx, session)
 	target := "=" + session + ":"
 	if err := c.inject(ctx, target, message); err != nil {
 		return fmt.Errorf("%w: agy paste: %v", ErrUnverified, err)
 	}
-	var ok bool
-	for attempt := 0; attempt <= pasteFillAttempts; attempt++ {
-		c.Sleep(composerSettleWindow)
-		pane, ok = c.composerStable(ctx, session)
-		if !ok || !AgyReady(pane) || paneDialog(pane) || Busy(pane) || !sameProcess() {
-			break
-		}
-		box, _, readable := agyComposerBox(pane)
-		if !readable || box != "" {
-			break
-		}
-	}
-	if !ok || !AgyReady(pane) || paneDialog(pane) || Busy(pane) || (!agyHoldsMessage(pane, message) && !agyHoldsChip(pane, message)) || !sameProcess() {
+	pane, ok, sawText := c.agyWaitForPaste(ctx, session, message, paneWidth, sameProcess)
+	if !ok || !sameProcess() || paneDialog(pane) || Busy(pane) || !AgyReady(pane) {
 		return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
 	}
-	if _, err := c.run(ctx, nil, "send-keys", "-t", target, "Enter"); err != nil {
-		return fmt.Errorf("%w: agy submit: %v", ErrUnverified, err)
+	if !sawText && ComposerEmpty(pane) {
+		return ErrPasteNotVisible
 	}
-	// A delayed redraw warrants another read, never a second Enter.
+	if !agyHoldsMessageAtWidth(pane, message, paneWidth) && !agyHoldsChip(pane, message) {
+		// One-time repair of our own provably torn paste before any Enter was
+		// pressed (matching Claude's checkPaste). Never touches foreign drafts,
+		// user-appended text, or short ambiguous fragments.
+		if DamagedPaste(pane, []string{message}) {
+			if err := c.clearWithCtrlU(ctx, session, []string{message}); err != nil {
+				return fmt.Errorf("mangled-paste repair stopped: %w", err)
+			}
+			if !sameProcess() {
+				return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
+			}
+			if err := c.inject(ctx, target, message); err != nil {
+				return fmt.Errorf("%w: agy paste: %v", ErrUnverified, err)
+			}
+			pane, ok, sawText = c.agyWaitForPaste(ctx, session, message, paneWidth, sameProcess)
+			if !ok || !sameProcess() || paneDialog(pane) || Busy(pane) || !AgyReady(pane) {
+				return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
+			}
+			if !sawText && ComposerEmpty(pane) {
+				return ErrPasteNotVisible
+			}
+			if !agyHoldsMessageAtWidth(pane, message, paneWidth) && !agyHoldsChip(pane, message) {
+				if DamagedPaste(pane, []string{message}) {
+					if err := c.clearWithCtrlU(ctx, session, []string{message}); err != nil {
+						return fmt.Errorf("mangled-paste repair stopped: %w", err)
+					}
+					if cleared, stable := c.composerStable(ctx, session); stable {
+						pane = cleared
+					}
+				}
+				return c.provenFailure(ctx, session, pane, composerBrokenReason)
+			}
+		} else {
+			return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
+		}
+	}
+
+	// Submit with guarded Enter retries (like Claude's submit), never repasting.
 	for attempt := 0; attempt <= submitRetries; attempt++ {
+		if attempt > 0 {
+			// Only retry Enter while the same idle process still holds our exact
+			// unsubmitted message (or matching chip). If it already switched to
+			// working or changed, stop pressing keys and let settle/witness decide.
+			if !AgyReady(pane) || paneDialog(pane) || Busy(pane) || !sameProcess() {
+				break
+			}
+			holdsMsg := agyHoldsMessageAtWidth(pane, message, paneWidth)
+			holdsChip := agyHoldsChip(pane, message)
+			if !holdsMsg && !holdsChip {
+				return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedSubmitUnconfirmed)
+			}
+			if holdsMsg {
+				box, _, _ := agyComposerBox(pane)
+				if blank := agyTrailingBlankRows(box); blank > 0 && !strings.HasSuffix(message, "\n") {
+					if blank > submitBackspaceMax {
+						return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedSubmitUnconfirmed)
+					}
+					if c.agyRecoverTrailingNewlines(ctx, target, session, message, paneWidth, blank, sameProcess) {
+						_, _ = c.run(ctx, nil, "send-keys", "-t", target, "Enter")
+					}
+					return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedSubmitUnconfirmed)
+				}
+			}
+		}
+		if _, err := c.run(ctx, nil, "send-keys", "-t", target, "Enter"); err != nil {
+			return fmt.Errorf("%w: agy submit: %v", ErrUnverified, err)
+		}
+		// Give agy two verify windows (600ms) after each Enter to clear before
+		// deciding to press Enter again, so ordinary redraws never get an extra key.
+		for wait := 0; wait < 2; wait++ {
+			c.Sleep(submitVerifyWindow)
+			pane, ok = c.composerStable(ctx, session)
+			if !ok || !sameProcess() || paneDialog(pane) {
+				return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedSubmitUnconfirmed)
+			}
+			box, _, readable := agyComposerBox(pane)
+			if readable && box == "" {
+				return nil
+			}
+			if !AgyReady(pane) || Busy(pane) {
+				break
+			}
+		}
+	}
+	// Watch up to submitSettleWindow (3s) without extra keys for a late repaint.
+	for waited := time.Duration(0); waited < submitSettleWindow; waited += submitVerifyWindow {
 		c.Sleep(submitVerifyWindow)
 		pane, ok = c.composerStable(ctx, session)
 		if !ok || !sameProcess() || paneDialog(pane) {
-			break
+			return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedSubmitUnconfirmed)
 		}
 		box, _, readable := agyComposerBox(pane)
 		if readable && box == "" {

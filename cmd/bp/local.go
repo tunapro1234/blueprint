@@ -566,7 +566,17 @@ func (a *app) startLocalSession(args []string, managed bool) error {
 		}
 		local = &cache.LocalBinding{Path: args[2], PID: os.Getpid(), Harness: args[1], Home: nativeHome, CWD: localCWD}
 		if args[1] == "agy" {
-			local.Home = ""
+			agyHome := os.Getenv("HOME")
+			if agyHome == "" {
+				agyHome, _ = userhome.Dir()
+			}
+			if absolute, err := filepath.Abs(agyHome); err == nil {
+				agyHome = absolute
+			}
+			if realHome, err := filepath.EvalSymlinks(agyHome); err == nil {
+				agyHome = realHome
+			}
+			local.Home = agyHome
 		}
 		if err := os.WriteFile(filepath.Join(filepath.Dir(args[2]), "pid"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 			return err

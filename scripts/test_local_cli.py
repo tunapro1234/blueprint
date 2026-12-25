@@ -117,8 +117,11 @@ input:=make(chan byte)
     agyLine,agyState=strings.TrimSpace(string(output)),state
    }
    shown:=strings.ReplaceAll(text,"\n","\r\n")
-   if nl:=strings.Count(text,"\n"); nl>=4 {shown=fmt.Sprintf("[Pasted text #1 +%d lines]",nl+1)}
-   frame+="────────────────────────────────────────\r\n> "+shown+"\r\n────────────────────────────────────────\r\n? for shortcuts\r\n"+agyLine
+   if os.Getenv("BP_FAKE_AGY_EMOJI_LOSS")=="1" {shown=strings.ReplaceAll(strings.ReplaceAll(shown,"✍️","  "),"‼️","‼")}
+   if nl:=strings.Count(text,"\n"); nl>=10 {shown=fmt.Sprintf("[Pasted text #1 +%d lines]",nl+1)} else if nl==0 && len([]rune(text))>1000 {shown=fmt.Sprintf("[Pasted text #1 %d chars]",len([]rune(text)))}
+   footer:="? for shortcuts"
+   if os.Getenv("BP_FAKE_AGY_MINIMAL_FOOTER")=="1" {footer="-- INSERT --"}
+   frame+="────────────────────────────────────────\r\n> "+shown+"\r\n────────────────────────────────────────\r\n"+footer+"\r\n"+agyLine
   } else if filepath.Base(os.Args[0])=="claude" {
    frame+="────────────────────────────────────────\r\n❯ "+strings.ReplaceAll(text,"\n","\r\n")+"\r\n────────────────────────────────────────\r\n  -- "+strings.ToUpper(mode)+" -- ⏵⏵ bypass permissions on"
   } else {
@@ -160,6 +163,7 @@ input:=make(chan byte)
     if path:=os.Getenv("BP_FAKE_KEYS");path!="" {f,e:=os.OpenFile(path,os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600);if e!=nil{panic(e)};_,_=fmt.Fprintln(f,"C-u");_,_=fmt.Fprintf(f,"clear-remaining=%d\n",len([]rune(text)));_=f.Close()}
    case '\r','\n':
     if text=="quit" {return}
+    if text!="" && os.Getenv("BP_FAKE_IGNORE_ALL_ENTERS")=="1" {continue}
     if text!="" && os.Getenv("BP_FAKE_IGNORE_FIRST_ENTER")=="1" {os.Unsetenv("BP_FAKE_IGNORE_FIRST_ENTER");continue}
     if path:=os.Getenv("BP_FAKE_KEYS");path!="" && text!="" {f,e:=os.OpenFile(path,os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600);if e!=nil{panic(e)};_,_=fmt.Fprintln(f,"submit");_=f.Close()}
     if strings.HasPrefix(text,"__bp_whoami") {
@@ -171,6 +175,17 @@ input:=make(chan byte)
     }
     f,e:=os.OpenFile(os.Getenv("BP_FAKE_RECEIVED"),os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600)
     if e!=nil {panic(e)}; _=json.NewEncoder(f).Encode(text); _=f.Close()
+    if agy {
+     conv:="12345678-1234-1234-1234-123456789abc"
+     for i:=0;i+1<len(os.Args);i++ {if os.Args[i]=="--conversation"{conv=os.Args[i+1];break}}
+     logDir:=filepath.Join(os.Getenv("HOME"),".gemini","antigravity-cli","brain",conv,".system_generated","logs")
+     if os.MkdirAll(logDir,0700)==nil {
+      if lf,le:=os.OpenFile(filepath.Join(logDir,"transcript_full.jsonl"),os.O_CREATE|os.O_APPEND|os.O_WRONLY,0600);le==nil {
+       _=json.NewEncoder(lf).Encode(map[string]any{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":time.Now().UTC().Format(time.RFC3339Nano),"content":"<USER_REQUEST>\n"+text+"\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>"})
+       _=lf.Close()
+      }
+     }
+    }
     if path,e:=os.ReadFile(filepath.Join(os.Getenv("HOME"),fmt.Sprintf("native-%d-transcript",os.Getpid())));e==nil {
      log,e:=os.OpenFile(string(path),os.O_APPEND|os.O_WRONLY,0600);if e!=nil{panic(e)}
      stamp:=time.Now().UTC().Format(time.RFC3339Nano)
@@ -920,7 +935,7 @@ fi
     def test_agy_draft_and_ambiguous_submit(self):
         self.agy_fixture()
         pastes = self.root / "pastes"
-        self.env.update(BP_FAKE_PASTES=str(pastes), BP_FAKE_IGNORE_FIRST_ENTER="1")
+        self.env.update(BP_FAKE_PASTES=str(pastes), BP_FAKE_IGNORE_ALL_ENTERS="1")
         fd = self.start("agy", "lab-agy")
         os.write(fd, b"private draft")
         self.read_until(fd, b"private draft")
@@ -929,14 +944,61 @@ fi
         self.assertFalse(pastes.exists())
         os.write(fd, b"\x15")
         self.wait_agy(pastes.exists)
-        # The TUI ignores Enter. No recovery pass may submit or erase the
-        # ambiguous paste, even after the normal verification interval.
+        # The TUI ignores every Enter. bp may retry Enter on the intact paste
+        # but must never repaste a second copy or erase intact text.
         time.sleep(4)
         self.assertEqual(pastes.read_text().splitlines(), ["1"])
         self.assertFalse((self.root / "messages").exists())
         self.assertIn("test message", self.agy_bp("peek", "lab-agy", "30"))
         os.write(fd, b"\x03")
         self.wait_closed("lab-agy")
+
+    def test_agy_claude_parity_delivery_and_recovery(self):
+        self.agy_fixture()
+        pastes = self.root / "pastes"
+        received = self.root / "messages"
+        # 1. Swallowed first Enter retries on exact idle text without repasting.
+        self.env.update(BP_FAKE_PASTES=str(pastes), BP_FAKE_IGNORE_FIRST_ENTER="1",
+                        BP_FAKE_AGY_MINIMAL_FOOTER="1", BP_FAKE_AGY_EMOJI_LOSS="1")
+        fd = self.start("agy", "lab-agy")
+        time.sleep(2.1)
+        emoji_msg = "[WA-TETIK:probot x wattos] ✅ ✍️ 🚀 Merhaba uzun mesaj ‼️"
+        out = self.agy_bp("msg", "lab-agy", emoji_msg)
+        ch = re.search(r"CHANNEL=(q[0-9]+)", out).group(1)
+        self.wait_agy(lambda: is_verified_delivery(json.loads(self.agy_bp("qstat", ch, "--json")).get("status", "")))
+        self.assertEqual(pastes.read_text().splitlines(), ["1"])
+        rows = [json.loads(line) for line in received.read_text().splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertIn(emoji_msg, rows[0])
+        # 2. Long single-line >1000 chars collapses to "[Pasted text #1 K chars]" and delivers cleanly.
+        long_single = "long-single-" + ("a" * 1100) + "-end"
+        out2 = self.agy_bp("msg", "lab-agy", long_single)
+        ch2 = re.search(r"CHANNEL=(q[0-9]+)", out2).group(1)
+        self.wait_agy(lambda: is_verified_delivery(json.loads(self.agy_bp("qstat", ch2, "--json")).get("status", "")))
+        rows = [json.loads(line) for line in received.read_text().splitlines()]
+        self.assertEqual(len(rows), 2)
+        self.assertIn(long_single, rows[1])
+        os.write(fd, b"\x03")
+        self.wait_closed("lab-agy")
+
+        # 3. Torn first paste is cleared with C-u, re-pasted once, and delivered once.
+        pastes2 = self.root / "pastes-torn"
+        received2 = self.root / "messages-torn"
+        self.env.pop("BP_FAKE_IGNORE_FIRST_ENTER", None)
+        self.env.update(BP_FAKE_PASTES=str(pastes2), BP_FAKE_RECEIVED=str(received2),
+                        BP_FAKE_TEAR_FIRST_PASTE="1")
+        fd2 = self.start("agy", "lab-agy-torn")
+        time.sleep(2.1)
+        torn_msg = "This is a sufficiently long Antigravity message whose first paste tears in the middle and must be cleared and re-pasted once cleanly."
+        out3 = self.agy_bp("msg", "lab-agy-torn", torn_msg)
+        ch3 = re.search(r"CHANNEL=(q[0-9]+)", out3).group(1)
+        self.wait_agy(lambda: is_verified_delivery(json.loads(self.agy_bp("qstat", ch3, "--json")).get("status", "")))
+        self.assertEqual(pastes2.read_text().splitlines(), ["1", "2"])
+        rows2 = [json.loads(line) for line in received2.read_text().splitlines()]
+        self.assertEqual(len(rows2), 1)
+        self.assertIn(torn_msg, rows2[0])
+        os.write(fd2, b"\x03")
+        self.wait_closed("lab-agy-torn")
 
     def test_first_claude_message_waits_for_busy_and_draft_then_delivers(self):
         shutil.copyfile(self.fake_tui, self.bin / "claude")

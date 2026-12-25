@@ -1621,7 +1621,7 @@ func (q *Queue) settleUnit(ctx context.Context, target Target, u unit, report fu
 				hanging = u.holdsExact(pane) || (strings.HasPrefix(message.Reason, hangingPasteReason) && u.holdsChip(pane))
 			} else {
 				hanging = bptmux.ExactPaste(pane, []string{u.wire}) ||
-					(strings.HasPrefix(message.Reason, hangingPasteReason) && bptmux.ClaudeChipFor(pane, u.wire))
+					(strings.HasPrefix(message.Reason, hangingPasteReason) && bptmux.ChipFor(pane, u.wire))
 				torn = bptmux.DamagedPaste(pane, []string{u.wire})
 				// Our text whole, with more text around it: an exact-match test
 				// calls this "no longer in the composer", which on 2026-11-30 told
@@ -2313,7 +2313,7 @@ func (q *Queue) recoverUnit(ctx context.Context, target Target, u unit, line *li
 		}
 		line.block(rec.ID)
 		return
-	} else if err == nil && !rec.ForceBusy && (stillHolds(pane, u.wire) || (rec.Reason == enterPendingReason && bptmux.ClaudeChipFor(pane, u.wire))) {
+	} else if err == nil && !rec.ForceBusy && (stillHolds(pane, u.wire) || (rec.Reason == enterPendingReason && bptmux.ChipFor(pane, u.wire))) {
 		// bp could not finish it (a damaged box, a busy or asking pane, a
 		// forced record) but the text IS still sitting there — so the record
 		// must say what a PERSON should do. The old wording named the

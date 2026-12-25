@@ -130,7 +130,7 @@ const composerBoxScrollRows = 30
 //     tail-only rendering was observed; the other TUI readers need their own
 //     captured evidence before their behavior changes.
 func composerBoxScrolled(pane, box string, top int) bool {
-	return top <= 1 || composerBoxRows(box) >= composerBoxScrollRows || codexComposerViewportFillsPane(pane, top) || claudeBoxMarked(pane, top, box)
+	return top <= 1 || composerBoxRows(box) >= composerBoxScrollRows || codexComposerViewportFillsPane(pane, top) || claudeBoxMarked(pane, top, box) || agyBoxScrolled(pane, box)
 }
 
 // claudeScrollMark is the marker Claude Code draws on a composer border when
@@ -562,6 +562,15 @@ func classifyPaste(pane string, texts []string) (pasteVerdict, string) {
 			return pasteExact, text
 		}
 	}
+	if agyPhase(pane) != "" {
+		if rawBox, _, ok := agyComposerBox(pane); ok {
+			for _, text := range texts {
+				if agyWideRuneMatch(strings.TrimRight(rawBox, "\n"), text) {
+					return pasteExact, text
+				}
+			}
+		}
+	}
 	// A combined paste (msgq batches) that is not exactly one of texts is
 	// never ours to complete or clear here. It holds other messages too, so
 	// Enter on a lenient match would submit them and Ctrl-u would erase them;
@@ -835,8 +844,11 @@ func ComposerContentBlockReason(pane string, texts []string) string {
 		if !AgyReady(pane) {
 			return BlockedByDialog
 		}
+		if agyPasteChip(pane) {
+			return BlockedByPasteChip
+		}
 		if Typing(pane) {
-			return BlockedByForeignText
+			return BlockedByForeignText + strayKeys(pane)
 		}
 		return ""
 	}
@@ -1011,7 +1023,7 @@ func openCodePasteChip(pane string) bool {
 // does not fail loudly; it quietly judges an unreadable composer as if it had
 // been read.
 func pasteChip(pane string) bool {
-	return codexPasteChip(pane) || claudePasteChip(pane) || openCodePasteChip(pane)
+	return codexPasteChip(pane) || claudePasteChip(pane) || openCodePasteChip(pane) || agyPasteChip(pane)
 }
 
 // ClaudeEmptyComposer requires the native bordered composer and footer. An

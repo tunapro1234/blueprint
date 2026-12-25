@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -401,6 +402,8 @@ func DeliveryWitnessAll(agentbooks []string, projectsRoot string) func(string, [
 			}
 		case state.Runtime == "claude":
 			found = deliveredAllIn(state.Path, texts, since)
+		case state.Runtime == "agy":
+			found = agyDeliveredAllIn(state.Path, texts, since)
 		}
 		return found
 	}
@@ -423,6 +426,9 @@ func DeliveryWitness(agentbooks []string, projectsRoot string) func(string, stri
 		}
 		if state.Runtime == "claude" {
 			return deliveredIn(state.Path, text, since)
+		}
+		if state.Runtime == "agy" {
+			return agyDeliveredIn(state.Path, text, since)
 		}
 		return false
 
@@ -473,4 +479,104 @@ func codexDeliveredIn(path, text string, since time.Time) bool {
 
 func normalizeCodexText(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+}
+
+// agyDeliveredIn checks whether text reached an Antigravity conversation's
+// transcript_full.jsonl (or transcript.jsonl) as an explicit USER_INPUT step
+// at or after since. Assistant responses and tool outputs never match.
+func agyDeliveredIn(path, text string, since time.Time) bool {
+	return agyDeliveredAllIn(path, []string{text}, since)[0]
+}
+
+func agyDeliveredAllIn(path string, texts []string, since time.Time) []bool {
+	found := make([]bool, len(texts))
+	if path == "" || len(texts) == 0 {
+		return found
+	}
+	wants := make([]string, len(texts))
+	wanted := 0
+	for i, text := range texts {
+		if _, ok := transcriptProbes(text); !ok {
+			continue
+		}
+		wants[i] = normalizeCodexText(text)
+		wanted++
+	}
+	if wanted == 0 {
+		return found
+	}
+	file, err := os.Open(path)
+	if err != nil && filepath.Base(path) == "transcript_full.jsonl" {
+		file, err = os.Open(filepath.Join(filepath.Dir(path), "transcript.jsonl"))
+	}
+	if err != nil {
+		return found
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return found
+	}
+	partial := info.Size() > TranscriptTailBytes
+	if partial {
+		if _, err := file.Seek(info.Size()-TranscriptTailBytes, io.SeekStart); err != nil {
+			return found
+		}
+	}
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	if partial {
+		scanner.Scan() // discard partial line
+	}
+	cutoff := since.Add(-transcriptClockSkew)
+	left := wanted
+	for left > 0 && scanner.Scan() {
+		line := scanner.Bytes()
+		if !bytes.Contains(line, []byte(`"USER_INPUT"`)) {
+			continue
+		}
+		var row struct {
+			Type      string `json:"type"`
+			Source    string `json:"source"`
+			CreatedAt string `json:"created_at"`
+			Content   string `json:"content"`
+		}
+		if json.Unmarshal(line, &row) != nil || row.Type != "USER_INPUT" || row.Source != "USER_EXPLICIT" || row.CreatedAt == "" {
+			continue
+		}
+		stamp, err := time.Parse(time.RFC3339Nano, row.CreatedAt)
+		if err != nil || stamp.Before(cutoff) {
+			continue
+		}
+		got := normalizeCodexText(extractAgyUserRequest(row.Content))
+		if got == "" {
+			continue
+		}
+		for i, want := range wants {
+			if found[i] || want == "" {
+				continue
+			}
+			if got == want {
+				found[i] = true
+				left--
+			}
+		}
+	}
+	return found
+}
+
+// extractAgyUserRequest unwraps the "<USER_REQUEST>\n...\n</USER_REQUEST>"
+// envelope Antigravity CLI writes around user prompts in transcript*.jsonl.
+func extractAgyUserRequest(content string) string {
+	s := strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\r", "\n")
+	if rest, ok := strings.CutPrefix(s, "<USER_REQUEST>\n"); ok {
+		if idx := strings.LastIndex(rest, "\n</USER_REQUEST>\n<ADDITIONAL_METADATA>"); idx >= 0 {
+			return rest[:idx]
+		}
+		if idx := strings.LastIndex(rest, "\n</USER_REQUEST>"); idx >= 0 {
+			return rest[:idx]
+		}
+		return rest
+	}
+	return s
 }

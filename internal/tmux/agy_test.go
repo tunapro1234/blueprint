@@ -479,3 +479,164 @@ func TestAgyStuckSubmitAndClearMultilineAndChips(t *testing.T) {
 		t.Fatalf("multiline agy clear: cleared=%v err=%v clears=%d (want 5)", cleared, err, clears)
 	}
 }
+
+func TestAgyPlaceholdersLaggingFooterAndVimModes(t *testing.T) {
+	wrap := func(body, footer, phase string) string {
+		return "Antigravity CLI\nready\n" +
+			"\x1b[90m────────────────────────────────────────\x1b[39m\n" +
+			body + "\n" +
+			"\x1b[90m────────────────────────────────────────\x1b[39m\n" +
+			footer + "\n" +
+			"bp agy · " + phase + "\n"
+	}
+	insertFooter := "\x1b[1m-- INSERT --\x1b[0m \x1b[90m? for shortcuts\x1b[39m     \x1b[2mGemini 4 Neon · high"
+
+	// 1. Muted-gray (\x1b[90m) placeholders measured on real agy 1.6.4, plus
+	// wrapped 2-line and plain-text captures, must read as an empty composer
+	// rather than "composer contains foreign text".
+	placeholders := []string{
+		"\x1b[94m>\x1b[39m \x1b[90mPlan mode: research & plan only (shift+tab to cycle)\x1b[39m",
+		"\x1b[94m>\x1b[39m \x1b[90mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\x1b[39m",
+		"\x1b[94m>\x1b[39m \x1b[90mPress shift+tab to cycle modes (default, accept-edits, plan).\x1b[39m",
+		"\x1b[94m>\x1b[39m \x1b[90mAccept-edits mode: file edits auto-approved\x1b[39m\n  \x1b[90m(shift+tab to cycle)\x1b[39m",
+		"\x1b[94m>\x1b[39m \x1b[90mAny future muted placeholder text\x1b[39m",
+		"> Plan mode: research & plan only (shift+tab to cycle)",
+		"> Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+		"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+		"> Press shift+tab to cycle modes (default, accept-edits, plan).",
+	}
+	for _, body := range placeholders {
+		pane := wrap(body, insertFooter, "idle")
+		if !AgyReady(pane) || Typing(pane) {
+			t.Fatalf("placeholder falsely flagged as typing: ready=%v typing=%v body=%q", AgyReady(pane), Typing(pane), body)
+		}
+		if reason := ComposerContentBlockReason(pane, nil); reason != "" {
+			t.Fatalf("placeholder blocked delivery: reason=%q body=%q", reason, body)
+		}
+	}
+
+	// 2. Scroll indicators (\x1b[90m↑ 6 more lines\x1b[39m) MUST stay intact, and
+	// real user text followed by a muted ghost suffix MUST still count as typing.
+	scrolled := wrap("\x1b[94m>\x1b[39m \x1b[90m↑ 6 more lines\x1b[39m\n  tail line of message", insertFooter, "idle")
+	box, _, ok := agyComposerBox(scrolled)
+	if !ok || !Typing(scrolled) {
+		t.Fatalf("scrolled ansi pane lost content: ok=%v box=%q", ok, box)
+	}
+	if above, _ := agyBoxScrollMarks(box); above != 6 {
+		t.Fatalf("scroll mark stripped: above=%d box=%q", above, box)
+	}
+	ghostSuffix := wrap("\x1b[94m>\x1b[39m hello \x1b[90mworld\x1b[39m", insertFooter, "idle")
+	if !Typing(ghostSuffix) || ComposerContentBlockReason(ghostSuffix, nil) != BlockedByForeignText {
+		t.Fatalf("real text with muted suffix must remain blocked as foreign text: typing=%v reason=%q", Typing(ghostSuffix), ComposerContentBlockReason(ghostSuffix, nil))
+	}
+
+	// 3. Vim non-insert modes with a model suffix (" · ") must remain rejected.
+	for _, footer := range []string{
+		"\x1b[1m-- VISUAL --\x1b[0m   \x1b[2mGemini 4 Neon · high",
+		"\x1b[1m-- V-LINE --\x1b[0m   \x1b[2mGemini 4 Neon · high",
+		"\x1b[1m-- NORMAL --\x1b[0m   \x1b[2mGemini 4 Neon · high",
+		"\x1b[1m-- REPLACE --\x1b[0m  \x1b[2mGemini 4 Neon · high",
+	} {
+		pane := wrap("\x1b[94m>\x1b[39m", footer, "idle")
+		if AgyReady(pane) {
+			t.Fatalf("vim non-insert mode footer accepted as ready: %q", footer)
+		}
+	}
+
+	// 4. Lagging "bp agy · idle" with "-- INSERT -- esc to cancel" footer
+	// (live capture from server-necati-agy): Busy/BlockedByBusyPane for new sends,
+	// yet agyComposerBox still reads the cleared composer during post-submit check.
+	laggingWorking := "⣻  Generating...\n" + wrap("\x1b[94m>\x1b[39m", "\x1b[1m-- INSERT --\x1b[0m \x1b[90mesc to cancel\x1b[39m   \x1b[2mGemini 4 Neon · high", "idle")
+	if !Busy(laggingWorking) || AgyReady(laggingWorking) {
+		t.Fatalf("lagging working footer: busy=%v ready=%v", Busy(laggingWorking), AgyReady(laggingWorking))
+	}
+	if reason := ComposerContentBlockReason(laggingWorking, nil); reason != BlockedByBusyPane {
+		t.Fatalf("lagging working footer reason=%q, want %q", reason, BlockedByBusyPane)
+	}
+	if gotBox, _, gotOK := agyComposerBox(laggingWorking); !gotOK || gotBox != "" {
+		t.Fatalf("lagging working footer should let post-submit verification see empty composer: ok=%v box=%q", gotOK, gotBox)
+	}
+
+	// 5. Post-submit verification succeeds when agy paints "-- INSERT -- esc to cancel"
+	// before "bp agy · idle" flips to "bp agy · working".
+	var pastes, enters int
+	c := New()
+	c.Sleep = func(time.Duration) {}
+	c.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "display-message":
+			if args[len(args)-1] == "#{pane_width}" {
+				return []byte("80"), nil
+			}
+			return []byte("agy"), nil
+		case "list-panes":
+			return []byte("1\tagy\t123\n"), nil
+		case "list-clients", "load-buffer":
+			return nil, nil
+		case "paste-buffer":
+			pastes++
+			return nil, nil
+		case "send-keys":
+			enters++
+			return nil, nil
+		case "capture-pane":
+			if enters > 0 {
+				return []byte(laggingWorking), nil
+			}
+			if pastes > 0 {
+				return []byte(wrap("\x1b[94m>\x1b[39m [wa] hello", insertFooter, "idle")), nil
+			}
+			// Initial empty composer shows a muted mode placeholder.
+			return []byte(wrap("\x1b[94m>\x1b[39m \x1b[90mPlan mode: research & plan only (shift+tab to cycle)\x1b[39m", insertFooter, "idle")), nil
+		default:
+			return nil, nil
+		}
+	}
+	if err := c.SendForce(context.Background(), "test", "[wa] hello"); err != nil || pastes != 1 || enters != 1 {
+		t.Fatalf("delivery with placeholder + lagging working footer failed: err=%v pastes=%d enters=%d", err, pastes, enters)
+	}
+
+	// 6. Active user keyboard during pre-Enter settle reports UnverifiedClientActive
+	// (not UnverifiedComposerOwnership) and never presses Enter.
+	pastes, enters = 0, 0
+	now := time.Unix(1700000100, 0)
+	c2 := New()
+	c2.Sleep = func(time.Duration) {}
+	c2.Now = func() time.Time { return now }
+	c2.exec = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "display-message":
+			if args[len(args)-1] == "#{pane_width}" {
+				return []byte("80"), nil
+			}
+			return []byte("agy"), nil
+		case "list-panes":
+			return []byte("1\tagy\t123\n"), nil
+		case "list-clients":
+			if pastes > 0 {
+				// Simulate user touching keyboard right after paste.
+				return []byte("test\t1700000099\n"), nil
+			}
+			return []byte("test\t1700000000\n"), nil
+		case "load-buffer":
+			return nil, nil
+		case "paste-buffer":
+			pastes++
+			return nil, nil
+		case "send-keys":
+			enters++
+			return nil, nil
+		case "capture-pane":
+			if pastes > 0 {
+				return []byte(wrap("\x1b[94m>\x1b[39m [wa] hello", insertFooter, "idle")), nil
+			}
+			return []byte(wrap("\x1b[94m>\x1b[39m", insertFooter, "idle")), nil
+		default:
+			return nil, nil
+		}
+	}
+	err := c2.SendForce(context.Background(), "test", "[wa] hello")
+	if !errors.Is(err, ErrUnverified) || !strings.Contains(err.Error(), UnverifiedClientActive) || enters != 0 {
+		t.Fatalf("active client after paste: err=%v enters=%d (want UnverifiedClientActive, 0 enters)", err, enters)
+	}
+}

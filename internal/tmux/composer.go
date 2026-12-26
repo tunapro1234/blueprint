@@ -838,7 +838,7 @@ func ComposerBlockReason(pane string, texts []string) string {
 // keep every composer refusal intact.
 func ComposerContentBlockReason(pane string, texts []string) string {
 	if phase := agyPhase(pane); phase != "" {
-		if phase == "working" {
+		if phase == "working" || (phase == "idle" && agyFooterWorking(pane)) {
 			return BlockedByBusyPane
 		}
 		if !AgyReady(pane) {

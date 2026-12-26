@@ -21,6 +21,68 @@ var agyChipLabel = regexp.MustCompile(`^\[Pasted\s+text\s+#\d+(?:\s+\+(\d+)\s+li
 // first interior row (and "↓ N more lines" when scrolled above the end).
 var agyScrollMark = regexp.MustCompile(`^([↑↓])\s*(\d+)\s+more\s+lines?$`)
 
+// agyMutedSeg matches muted-gray (\x1b[90m) placeholder/ghost text inside an
+// agy composer box (measured verbatim on agy 1.6.4:
+// "\x1b[94m>\x1b[39m \x1b[90mPlan mode: research & plan only (shift+tab to cycle)\x1b[39m").
+// agy also renders scroll indicators ("↑ N more lines") in \x1b[90m, so
+// agyComposerBox checks agyScrollMark before stripping muted segments.
+var agyMutedSeg = regexp.MustCompile("\x1b\\[90m.*?(?:\x1b\\[(?:0|39)m|$)")
+
+// agyPlaceholderOnly matches agy's known instructional empty-composer
+// placeholders when captured without ANSI escapes (plain capture-pane).
+func agyPlaceholderOnly(text string) bool {
+	collapsed := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	if collapsed == "" {
+		return false
+	}
+	if strings.HasPrefix(collapsed, "press shift+tab to cycle modes") {
+		return true
+	}
+	if strings.HasSuffix(collapsed, "(shift+tab to cycle)") {
+		return strings.HasPrefix(collapsed, "plan mode:") ||
+			strings.HasPrefix(collapsed, "accept-edits mode:") ||
+			strings.HasPrefix(collapsed, "auto mode:") ||
+			strings.Contains(collapsed, "/model to pick models")
+	}
+	return false
+}
+
+// agyWorkingCancelFooter reports whether a footer row is agy's active-turn
+// cancel hint ("esc to cancel" or "-- INSERT -- esc to cancel", without modal
+// dialog actions like Enter/Confirm/Select/Navigate/Tab/Approve).
+func agyWorkingCancelFooter(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if !strings.HasPrefix(lower, "esc to cancel") && !strings.HasPrefix(lower, "-- insert -- esc to cancel") {
+		return false
+	}
+	for _, blocked := range []string{"enter", "confirm", "select", "navigate", "tab", "approve", "allow", "dismiss", "close", "back"} {
+		if strings.Contains(lower, blocked) {
+			return false
+		}
+	}
+	return true
+}
+
+// agyFooterWorking reports whether an agy pane's live footer shows its
+// active-turn "esc to cancel" hint — even if the bottom "bp agy · idle"
+// status line has not yet caught up to "bp agy · working".
+func agyFooterWorking(pane string) bool {
+	if agyPhase(pane) == "" || AgyBlock(pane) != "" {
+		return false
+	}
+	rows := strings.Split(strings.TrimRight(pane, " \r\t\n"), "\n")
+	for i := len(rows) - 2; i >= 0 && i >= len(rows)-5; i-- {
+		raw := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], ""))
+		if isComposerBorder(raw) && len([]rune(raw)) >= 12 {
+			return false
+		}
+		if agyWorkingCancelFooter(raw) {
+			return true
+		}
+	}
+	return false
+}
+
 // AgyValueFlags is shared by batch detection and the launch record parser.
 // In particular, "login" after --project or -i is data, not a subcommand.
 var AgyValueFlags = map[string]bool{
@@ -132,12 +194,19 @@ func agyComposerBox(pane string) (string, int, bool) {
 			strings.Contains(lower, "approve") || strings.Contains(lower, "allow once") || strings.Contains(lower, "tab complete") || strings.Contains(lower, "navigate") {
 			return "", -1, false
 		}
+		if strings.HasPrefix(lower, "-- normal --") || strings.HasPrefix(lower, "-- visual --") ||
+			strings.HasPrefix(lower, "-- v-line --") || strings.HasPrefix(lower, "-- v-block --") ||
+			strings.HasPrefix(lower, "-- replace --") {
+			return "", -1, false
+		}
 		// While agy is generating a turn right after submit, its normal footer
 		// switches from "? for shortcuts" to "esc to cancel" (optionally
-		// prefixed by "-- INSERT --"). Allow only that working footer so
-		// post-submit verification can confirm the composer cleared, while
-		// idle/blocked dialogs mentioning Esc stay rejected.
-		workingCancel := phase == "working" && (strings.HasPrefix(lower, "esc to cancel") || strings.HasPrefix(lower, "-- insert -- esc to cancel"))
+		// prefixed by "-- INSERT --"). The bottom "bp agy · idle" status line
+		// can lag behind that footer repaint, so accept the clean working-cancel
+		// footer for both working and lagging-idle phases so post-submit
+		// verification still sees the cleared composer. AgyReady/Busy treat
+		// agyFooterWorking as busy, so new sends never paste into it.
+		workingCancel := (phase == "working" || phase == "idle") && agyWorkingCancelFooter(raw)
 		if strings.Contains(lower, "esc") && !workingCancel {
 			return "", -1, false
 		}
@@ -157,12 +226,22 @@ func agyComposerBox(pane string) (string, int, bool) {
 		body := make([]string, 0, bottom-top)
 		nonEmpty := false
 		for i := top + 1; i < bottom; i++ {
-			line := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], ""))
+			plain := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], ""))
 			if i == top+1 {
-				if !strings.HasPrefix(line, ">") && !strings.HasPrefix(line, "❯") && !strings.HasPrefix(line, "›") {
+				if !strings.HasPrefix(plain, ">") && !strings.HasPrefix(plain, "❯") && !strings.HasPrefix(plain, "›") {
 					return "", -1, false
 				}
-				line = strings.TrimSpace(string([]rune(line)[1:]))
+				plain = strings.TrimSpace(string([]rune(plain)[1:]))
+			}
+			line := plain
+			// Strip muted-gray (\x1b[90m) placeholders/ghost hints while keeping
+			// agy's own scroll markers ("↑ N more lines" / "↓ N more lines").
+			if !agyScrollMark.MatchString(plain) && strings.Contains(rows[i], "\x1b[90m") {
+				cleaned := strings.TrimSpace(ansiSeq.ReplaceAllString(agyMutedSeg.ReplaceAllString(rows[i], ""), ""))
+				if i == top+1 && (strings.HasPrefix(cleaned, ">") || strings.HasPrefix(cleaned, "❯") || strings.HasPrefix(cleaned, "›")) {
+					cleaned = strings.TrimSpace(string([]rune(cleaned)[1:]))
+				}
+				line = cleaned
 			}
 			if line != "" {
 				nonEmpty = true
@@ -172,13 +251,17 @@ func agyComposerBox(pane string) (string, int, bool) {
 		if !nonEmpty {
 			return "", top, true
 		}
-		return strings.Join(body, "\n"), top, true
+		joined := strings.Join(body, "\n")
+		if agyPlaceholderOnly(joined) {
+			return "", top, true
+		}
+		return joined, top, true
 	}
 	return "", -1, false
 }
 
 func AgyReady(pane string) bool {
-	if agyPhase(pane) != "idle" {
+	if agyPhase(pane) != "idle" || agyFooterWorking(pane) {
 		return false
 	}
 	_, _, ok := agyComposerBox(pane)
@@ -556,7 +639,7 @@ func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 	if err != nil {
 		return err
 	}
-	if agyPhase(pane) == "working" {
+	if agyPhase(pane) == "working" || (agyPhase(pane) == "idle" && agyFooterWorking(pane)) {
 		return ErrBusy
 	}
 	if !AgyReady(pane) {
@@ -578,7 +661,10 @@ func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 		return fmt.Errorf("%w: agy paste: %v", ErrUnverified, err)
 	}
 	pane, ok, sawText := c.agyWaitForPaste(ctx, session, message, paneWidth, sameProcess)
-	if !ok || !sameProcess() || paneDialog(pane) || Busy(pane) || !AgyReady(pane) {
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedClientActive)
+	}
+	if !sameProcess() || paneDialog(pane) || Busy(pane) || !AgyReady(pane) {
 		return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
 	}
 	if !sawText && ComposerEmpty(pane) {
@@ -599,7 +685,10 @@ func (c *Client) sendAgy(ctx context.Context, session, message string) error {
 				return fmt.Errorf("%w: agy paste: %v", ErrUnverified, err)
 			}
 			pane, ok, sawText = c.agyWaitForPaste(ctx, session, message, paneWidth, sameProcess)
-			if !ok || !sameProcess() || paneDialog(pane) || Busy(pane) || !AgyReady(pane) {
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedClientActive)
+			}
+			if !sameProcess() || paneDialog(pane) || Busy(pane) || !AgyReady(pane) {
 				return fmt.Errorf("%w: %s", ErrUnverified, UnverifiedComposerOwnership)
 			}
 			if !sawText && ComposerEmpty(pane) {

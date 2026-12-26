@@ -507,7 +507,7 @@ func busyRegion(pane string) []string {
 // shell command, so it would add false-positive surface (its shape survives being
 // quoted much better) for no coverage.
 func Busy(pane string) bool {
-	if agyPhase(pane) == "working" {
+	if agyPhase(pane) == "working" || (agyPhase(pane) == "idle" && agyFooterWorking(pane)) {
 		return true
 	}
 	// A THIRD signature, added 2026-08-22: Hermes' busy composer row

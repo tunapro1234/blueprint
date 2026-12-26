@@ -31,6 +31,7 @@ func TestAgyLocal(t *testing.T) {
 }
 
 func TestAgyObservation(t *testing.T) {
+	t.Setenv("AGY_CLI_AUTO_COMPACT_OVERRIDE", "")
 	data := `{"product":"antigravity","conversation_id":"12345678-1234-1234-1234-123456789abc","agent_state":"idle","cwd":"/tmp","model":{"id":"test-model","effort":"high"},"context_window":{"context_window_size":10000,"used_percentage":12.5},"email":"private","quota":{"private":true}}`
 	o, err := agyObservation([]byte(data))
 	if err != nil || o.Phase != "idle" || o.Model != "test-model" || o.Effort != "high" || o.Context == nil || *o.Context != 1250 {
@@ -148,4 +149,94 @@ func TestAgyLabels(t *testing.T) {
 			t.Fatalf("bar label(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
 		}
 	}
+}
+
+func TestAgyObservationRealContextTokens(t *testing.T) {
+	const id = "97c7eeb2-1163-41ac-97b6-f6ed4dd15636"
+	t.Setenv("AGY_CLI_AUTO_COMPACT_OVERRIDE", "")
+
+	// 1. Prefer exact current_usage tokens over used_percentage * context_window_size
+	// (which inflates ~2.62x under AGY_CLI_AUTO_COMPACT_OVERRIDE=400000 or server
+	// default auto-compact ceilings).
+	withUsage := `{"product":"antigravity","conversation_id":"` + id + `","agent_state":"idle","cwd":"/tmp","model":{"id":"Gemini 4 Neon (High)","effort":"high"},"context_window":{"context_window_size":1048576,"used_percentage":84.9,"current_usage":{"input_tokens":6826,"output_tokens":1253,"cache_creation_input_tokens":0,"cache_read_input_tokens":332774}}}`
+	o, err := agyObservation([]byte(withUsage))
+	if err != nil || o.Context == nil || *o.Context != 339600 || o.Window != 1048576 {
+		t.Fatalf("current_usage: got ctx=%v win=%d err=%v, want 339600/1048576", o.Context, o.Window, err)
+	}
+
+	// 2. When current_usage is null/absent, read latest PLANNER_RESPONSE from the
+	// conversation's own transcript_path (stopping at CHECKPOINT).
+	dir := t.TempDir()
+	logsDir := filepath.Join(dir, "brain", id, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"PLANNER_RESPONSE","input_tokens":50000,"cache_read_tokens":200000}`,
+		`{"type":"CHECKPOINT"}`,
+		`{"type":"PLANNER_RESPONSE","input_tokens":4200,"cache_read_tokens":335400}`,
+		`{"type":"USER_INPUT","content":"hello"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withTx := `{"product":"antigravity","conversation_id":"` + id + `","agent_state":"idle","cwd":"/tmp","transcript_path":` + mustJSONString(t, txPath) + `,"context_window":{"context_window_size":1048576,"used_percentage":84.9,"current_usage":null}}`
+	o, err = agyObservation([]byte(withTx))
+	if err != nil || o.Context == nil || *o.Context != 339600 {
+		t.Fatalf("transcript fallback: got ctx=%v err=%v, want 339600", o.Context, err)
+	}
+
+	// After a CHECKPOINT with no subsequent PLANNER_RESPONSE, do not reuse stale
+	// pre-compaction tokens; fall back to percentage scaled by AGY_CLI_AUTO_COMPACT_OVERRIDE.
+	if err := os.WriteFile(txPath, []byte(`{"type":"PLANNER_RESPONSE","input_tokens":50000,"cache_read_tokens":200000}`+"\n"+`{"type":"CHECKPOINT"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_CLI_AUTO_COMPACT_OVERRIDE", "400K")
+	o, err = agyObservation([]byte(withTx))
+	if err != nil || o.Context == nil || *o.Context != 339600 {
+		t.Fatalf("post-checkpoint override fallback: got ctx=%v err=%v, want 339600", o.Context, err)
+	}
+
+	// Foreign transcript path (different conversation UUID) must be ignored.
+	otherDir := filepath.Join(dir, "brain", "11111111-1111-1111-1111-111111111111", ".system_generated", "logs")
+	if err := os.MkdirAll(otherDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	otherTx := filepath.Join(otherDir, "transcript.jsonl")
+	if err := os.WriteFile(otherTx, []byte(`{"type":"PLANNER_RESPONSE","input_tokens":999,"cache_read_tokens":1}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := agyTranscriptContextTokens(otherTx, id); ok {
+		t.Fatal("accepted transcript from another conversation")
+	}
+
+	// 3. Auto-compact override parser cases.
+	for _, tc := range []struct {
+		raw    string
+		window int
+		want   int
+	}{
+		{"400000", 1048576, 400000},
+		{"400K", 1048576, 400000},
+		{"400k", 1048576, 400000},
+		{"0.5M", 1048576, 500000},
+		{"50%", 1000000, 500000},
+		{"2000000", 1048576, 1048576}, // clamped to raw window
+		{"invalid", 1048576, 1048576},
+		{"", 1048576, 1048576},
+	} {
+		if got := agyAutoCompactCeiling(tc.raw, tc.window); got != tc.want {
+			t.Fatalf("agyAutoCompactCeiling(%q, %d) = %d, want %d", tc.raw, tc.window, got, tc.want)
+		}
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -69,9 +71,15 @@ func agyObservation(data []byte) (cache.LocalObservation, error) {
 			ID     string `json:"id"`
 			Effort string `json:"effort"`
 		} `json:"model"`
-		Window struct {
-			Size int      `json:"context_window_size"`
-			Used *float64 `json:"used_percentage"`
+		TranscriptPath string `json:"transcript_path"`
+		Window         struct {
+			Size    int      `json:"context_window_size"`
+			Used    *float64 `json:"used_percentage"`
+			Current *struct {
+				Input int `json:"input_tokens"`
+				Read  int `json:"cache_read_input_tokens"`
+				Write int `json:"cache_creation_input_tokens"`
+			} `json:"current_usage"`
 		} `json:"context_window"`
 	}
 	if err := json.Unmarshal(data, &in); err != nil {
@@ -91,11 +99,141 @@ func agyObservation(data []byte) (cache.LocalObservation, error) {
 		phase = "blocked"
 	}
 	o := cache.LocalObservation{SessionID: strings.ToLower(in.ID), CWD: in.CWD, Model: in.Model.ID, Effort: in.Model.Effort, Window: in.Window.Size, Phase: phase, ObservedAt: time.Now().UTC()}
-	if u := in.Window.Used; u != nil && *u >= 0 && *u <= 100 && o.Window > 0 {
-		n := int(float64(o.Window)*(*u)/100 + 0.5)
-		o.Context = &n
+	// agy aligns used_percentage with the active auto-compaction ceiling (the
+	// model's server-default ceiling or AGY_CLI_AUTO_COMPACT_OVERRIDE) while
+	// keeping context_window_size at raw capacity, so multiplying the two
+	// inflates ctx_tokens (~2x-2.6x). Prefer exact current_usage tokens when
+	// present (matching Claude's local_observation), then the conversation's
+	// own transcript PLANNER_RESPONSE tokens, and only fall back to percentage
+	// scaled by the effective auto-compact ceiling.
+	if u := in.Window.Current; u != nil && u.Input >= 0 && u.Read >= 0 && u.Write >= 0 {
+		total := u.Input + u.Read + u.Write
+		if total > 0 || in.Window.Used == nil || *in.Window.Used == 0 {
+			o.Context = &total
+		}
+	}
+	if o.Context == nil && o.SessionID != "" && (in.Window.Used == nil || *in.Window.Used > 0) {
+		if total, ok := agyTranscriptContextTokens(in.TranscriptPath, o.SessionID); ok {
+			o.Context = &total
+		}
+	}
+	if o.Context == nil {
+		if u := in.Window.Used; u != nil && *u >= 0 && *u <= 100 && o.Window > 0 {
+			ceiling := agyAutoCompactCeiling(os.Getenv("AGY_CLI_AUTO_COMPACT_OVERRIDE"), o.Window)
+			n := int(float64(ceiling)*(*u)/100 + 0.5)
+			o.Context = &n
+		}
 	}
 	return o, nil
+}
+
+// agyAutoCompactCeiling resolves agy's AGY_CLI_AUTO_COMPACT_OVERRIDE syntax
+// (e.g. "400000", "400K", "1M", "80%") against the raw context window size.
+func agyAutoCompactCeiling(raw string, window int) int {
+	s := strings.TrimSpace(raw)
+	if s == "" || window <= 0 {
+		return window
+	}
+	if strings.HasSuffix(s, "%") {
+		pct, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(s, "%")), 64)
+		if err != nil || pct <= 0 || pct > 100 {
+			return window
+		}
+		if n := int(float64(window)*pct/100 + 0.5); n > 0 && n < window {
+			return n
+		}
+		return window
+	}
+	mult := 1.0
+	switch upper := strings.ToUpper(s); {
+	case strings.HasSuffix(upper, "K"):
+		mult = 1000
+		s = strings.TrimSpace(s[:len(s)-1])
+	case strings.HasSuffix(upper, "M"):
+		mult = 1000000
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v <= 0 {
+		return window
+	}
+	if n := int(v*mult + 0.5); n > 0 && n < window {
+		return n
+	}
+	return window
+}
+
+const agyTranscriptTailBytes = 256 * 1024
+
+// agyTranscriptContextTokens reads the tail of the conversation's own
+// transcript.jsonl / transcript_full.jsonl and returns the latest
+// PLANNER_RESPONSE token sum (input_tokens + cache_read_tokens +
+// cache_creation_tokens), stopping at any newer CHECKPOINT (compaction) record.
+func agyTranscriptContextTokens(path, sessionID string) (int, bool) {
+	if sessionID == "" || !filepath.IsAbs(path) {
+		return 0, false
+	}
+	if !pathHasSegment(path, sessionID) {
+		return 0, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return 0, false
+	}
+	start := int64(0)
+	if info.Size() > agyTranscriptTailBytes {
+		start = info.Size() - agyTranscriptTailBytes
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return 0, false
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, agyTranscriptTailBytes+1))
+	if err != nil || len(data) == 0 {
+		return 0, false
+	}
+	lines := strings.Split(string(data), "\n")
+	if start > 0 && len(lines) > 0 {
+		lines = lines[1:] // drop partial first line after seek
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		var rec struct {
+			Type          string `json:"type"`
+			InputTokens   int    `json:"input_tokens"`
+			CacheRead     int    `json:"cache_read_tokens"`
+			CacheCreation int    `json:"cache_creation_tokens"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if rec.Type == "CHECKPOINT" {
+			return 0, false
+		}
+		if rec.Type == "PLANNER_RESPONSE" && rec.InputTokens >= 0 && rec.CacheRead >= 0 && rec.CacheCreation >= 0 {
+			if total := rec.InputTokens + rec.CacheRead + rec.CacheCreation; total > 0 {
+				return total, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func pathHasSegment(path, segment string) bool {
+	target := strings.ToLower(segment)
+	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
+		if strings.ToLower(part) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Strip only the per-launch settings generated by prepareLocalObservation.

@@ -222,7 +222,8 @@ if cli == "agy":
   thread, state = "22345678-1234-1234-1234-123456789abc", "idle"
  payload = dict(product="antigravity", conversation_id=thread, agent_state=state,
                 cwd=str(Path.cwd()), model=dict(id="Gemini 4 Neon (High)", effort="high"),
-                context_window=dict(context_window_size=1048576, used_percentage=6.0441))
+                context_window=dict(context_window_size=1048576, used_percentage=15.85,
+                                    current_usage=dict(input_tokens=3400, cache_read_input_tokens=60000, cache_creation_input_tokens=0)))
  subprocess.run(settings["statusLine"]["command"], shell=True, input=json.dumps(payload), text=True, check=True)
  sys.exit(0)
 if cli == "codex":
@@ -313,7 +314,7 @@ class LocalCLITest(unittest.TestCase):
             (self.bin / cli).chmod(0o755)
         self.env = dict(os.environ, BP_NO_UPDATE_CHECK="1", HOME=str(self.root), BP_HOME=str(self.root / ".blueprint"),
                         USER="test-user", LOGNAME="test-user", SUDO_USER="", PATH=str(self.bin) + os.pathsep + os.environ["PATH"], TERM="xterm-256color", SHELL="/bin/bash")
-        for key in ["BP_CODEX_BASE_HOME", "BP_AGY_BASE_HOME", "BP_NATIVE_SLOT", "TMUX", "TMUX_PANE", "BP_SESSION", "AGENT", "AGENTBOOK", "ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID"]:
+        for key in ["BP_CODEX_BASE_HOME", "BP_AGY_BASE_HOME", "BP_NATIVE_SLOT", "AGY_CLI_AUTO_COMPACT_OVERRIDE", "TMUX", "TMUX_PANE", "BP_SESSION", "AGENT", "AGENTBOOK", "ZDOTDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID"]:
             self.env.pop(key, None)
         # Scrub leaked harness vars inherited from a parent shell or a polluted
         # tmux server. BP_FAKE_* steer the fake TUI, so a stale path from an

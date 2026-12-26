@@ -27,6 +27,7 @@ func TestHopHarnessAndFlag(t *testing.T) {
 		{&bptmux.OpenOptions{}, "claude"},
 		{&bptmux.OpenOptions{Codex: true}, "codex"},
 		{&bptmux.OpenOptions{Hermes: true}, "hermes"},
+		{&bptmux.OpenOptions{Agy: true}, "agy"},
 		{&bptmux.OpenOptions{OpenCode: true}, "opencode"},
 	}
 	for _, c := range cases {
@@ -39,6 +40,9 @@ func TestHopHarnessAndFlag(t *testing.T) {
 	}
 	if f := harnessFlag("codex"); len(f) != 1 || f[0] != "--codex" {
 		t.Fatalf("codex flag = %v", f)
+	}
+	if f := harnessFlag("agy"); len(f) != 1 || f[0] != "--agy" {
+		t.Fatalf("agy flag = %v", f)
 	}
 }
 
@@ -58,6 +62,12 @@ func TestHopLaunch(t *testing.T) {
 	}
 	if o := hopLaunch("hermes", ""); o == nil || !o.Hermes {
 		t.Fatalf("hermes launch = %+v", o)
+	}
+	if o := hopLaunch("agy", "11111111-2222-3333-4444-555555555555"); o == nil || !o.Agy || !o.Resume || o.ResumeID != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("agy launch = %+v", o)
+	}
+	if o := hopLaunch("agy", ""); o == nil || !o.Agy || o.Resume || o.ResumeID != "" {
+		t.Fatalf("bare agy launch = %+v", o)
 	}
 	if o := hopLaunch("opencode", ""); o == nil || !o.OpenCode {
 		t.Fatalf("opencode launch = %+v", o)
@@ -141,7 +151,7 @@ func TestHopAcceptTreeRoundTrip(t *testing.T) {
 	a, id, meta := stageTreeBundle(t, stateDir, bookPath)
 
 	// Accept the whole subtree under a local parent, registered-not-launched.
-	if err := a.hopAcceptTree(id, meta, destBase, "server-main", false, false); err != nil {
+	if err := a.hopAcceptTree(id, meta, destBase, "server-main", "", false, false); err != nil {
 		t.Fatalf("hopAcceptTree: %v", err)
 	}
 

@@ -208,6 +208,7 @@ type app struct {
 	execNative      func(string, []string, []string) error
 	replaceProcess  func(commandSpec) error
 	openForContinue func([]string) error
+	openForHop      func([]string) error
 	interactive     func() bool
 	fleetUpdater    fleetUpdateBackend
 	confirmUpdate   func() (bool, error)

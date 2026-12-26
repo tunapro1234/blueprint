@@ -343,7 +343,7 @@ func (a *app) continueProject(args []string) error {
 	resume := map[string]string{}
 	switch loaded.History {
 	case "file":
-		resume, err = importProjectHistory(filepath.Join(loaded.ProjectDir, projectschema.Directory, "history"), loaded)
+		resume, err = a.importProjectHistory(filepath.Join(loaded.ProjectDir, projectschema.Directory, "history"), loaded)
 	case "remote":
 		resume, err = a.importRemoteHistory(loaded)
 	}

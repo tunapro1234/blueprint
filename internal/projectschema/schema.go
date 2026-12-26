@@ -146,7 +146,7 @@ func Validate(schema Schema) error {
 		default:
 			return fmt.Errorf("%s.runtime must be claude, codex, hermes, opencode, or agy", label)
 		}
-		if schema.History != "none" && agent.Runtime != "claude" && agent.Runtime != "codex" {
+		if schema.History != "none" && agent.Runtime != "claude" && agent.Runtime != "codex" && agent.Runtime != "agy" {
 			return fmt.Errorf("%s runtime %s is not supported with history %s; use history none", label, agent.Runtime, schema.History)
 		}
 		if strings.TrimSpace(agent.Role) == "" || hasControl(agent.Role) {

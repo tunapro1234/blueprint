@@ -25,6 +25,7 @@ import (
 	"blueprint/internal/projectschema"
 	"blueprint/internal/safefile"
 	bptmux "blueprint/internal/tmux"
+	"blueprint/internal/userhome"
 )
 
 type historyExportOptions struct {
@@ -122,7 +123,7 @@ func (a *app) exportHistory(opts historyExportOptions) error {
 		if !ok {
 			return fmt.Errorf("agent %s is not registered", name)
 		}
-		found, err := historyEntriesForAgent(agent, opts.Keep)
+		found, err := a.historyEntriesForAgent(agent, opts.Keep)
 		if err != nil {
 			return fmt.Errorf("export %s history: %w", name, err)
 		}
@@ -159,7 +160,9 @@ func (a *app) exportHistory(opts historyExportOptions) error {
 func writePortableHistoryEntry(path string, entry historyEntry) error {
 	name := strings.TrimPrefix(filepath.ToSlash(entry.Name), "history/")
 	parts := strings.Split(name, "/")
-	if len(parts) != 3 || parts[1] != "codex" || parts[2] != "session_index.jsonl" {
+	refreshable := (len(parts) == 3 && parts[1] == "codex" && parts[2] == "session_index.jsonl") ||
+		(len(parts) >= 4 && parts[1] == "agy")
+	if !refreshable {
 		return writeNoConflict(path, entry.Data, entry.Mode)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -172,16 +175,56 @@ func writePortableHistoryEntry(path string, entry historyEntry) error {
 	return writeAtomic(path, entry.Data, mode)
 }
 
-func historyEntriesForAgent(agent book.Agent, keep int) ([]historyEntry, error) {
+func (a *app) historyEntriesForAgent(agent book.Agent, keep int) ([]historyEntry, error) {
 	runtime := runtimeForSchema(agent)
 	switch runtime {
 	case "claude":
 		return claudeHistoryEntries(agent, keep)
 	case "codex":
 		return codexHistoryEntries(agent, keep)
+	case "agy":
+		return a.agyHistoryEntries(agent)
 	default:
 		return nil, nil
 	}
+}
+
+func (a *app) agyHistoryEntries(agent book.Agent) ([]historyEntry, error) {
+	convID := agyConversationIDForAgent(agent)
+	if convID == "" {
+		return nil, nil
+	}
+	dataDir, err := a.agyDataDirForAgent(agent)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	if a != nil && a.ctx != nil {
+		ctx = a.ctx
+	}
+	snap, err := collectAgyConversation(ctx, dataDir, convID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer snap.Cleanup()
+
+	entries := make([]historyEntry, 0, len(snap.Files))
+	for _, f := range snap.Files {
+		data, err := os.ReadFile(f.AbsPath)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, historyEntry{
+			Name:    filepath.ToSlash(filepath.Join("history", agent.Name, "agy", convID, filepath.FromSlash(f.RelPath))),
+			Data:    data,
+			Mode:    f.Mode,
+			ModTime: f.ModTime,
+		})
+	}
+	return entries, nil
 }
 
 func claudeHistoryEntries(agent book.Agent, keep int) ([]historyEntry, error) {
@@ -457,8 +500,61 @@ func prunePortableHistory(root string, agents []string, keep int) error {
 				}
 			}
 		}
+		if err := prunePortableAgyHistory(filepath.Join(root, name, "agy"), keep); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func prunePortableAgyHistory(agyRoot string, keep int) error {
+	dirEntries, err := os.ReadDir(agyRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var sessions []historyEntry
+	for _, item := range dirEntries {
+		if !item.IsDir() || !claudeResumeUUID.MatchString(strings.ToLower(item.Name())) {
+			continue
+		}
+		convDir := filepath.Join(agyRoot, item.Name())
+		newest, err := newestFileModTime(convDir)
+		if err != nil {
+			return err
+		}
+		sessions = append(sessions, historyEntry{Name: convDir, ModTime: newest})
+	}
+	newestHistory(sessions)
+	for _, entry := range sessions[minimum(keep, len(sessions)):] {
+		if err := os.RemoveAll(entry.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newestFileModTime(root string) (time.Time, error) {
+	var newest time.Time
+	err := filepath.WalkDir(root, func(path string, item os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if item.IsDir() {
+			return nil
+		}
+		info, err := item.Info()
+		if err != nil {
+			return err
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return newest, err
 }
 
 func minimum(a, b int) int {
@@ -469,6 +565,10 @@ func minimum(a, b int) int {
 }
 
 func importProjectHistory(root string, loaded projectschema.Loaded) (map[string]string, error) {
+	return (*app)(nil).importProjectHistory(root, loaded)
+}
+
+func (a *app) importProjectHistory(root string, loaded projectschema.Loaded) (map[string]string, error) {
 	result := map[string]string{}
 	for _, agent := range loaded.Agents {
 		var id string
@@ -478,6 +578,8 @@ func importProjectHistory(root string, loaded projectschema.Loaded) (map[string]
 			id, err = importClaudeHistory(filepath.Join(root, agent.Name, "claude"), loaded.Folders[agent.Name])
 		case "codex":
 			id, err = importCodexHistory(filepath.Join(root, agent.Name, "codex"), loaded.Folders[agent.Name])
+		case "agy":
+			id, err = a.importAgyHistory(filepath.Join(root, agent.Name, "agy"))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("import %s history: %w", agent.Name, err)
@@ -487,6 +589,66 @@ func importProjectHistory(root string, loaded projectschema.Loaded) (map[string]
 		}
 	}
 	return result, nil
+}
+
+func (a *app) importAgyHistory(agyRoot string) (string, error) {
+	entries, err := os.ReadDir(agyRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var sessions []historyEntry
+	for _, item := range entries {
+		if item.Type()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("portable Antigravity history entry %s is a symlink", item.Name())
+		}
+		if !item.IsDir() {
+			continue
+		}
+		convID := strings.ToLower(item.Name())
+		if !claudeResumeUUID.MatchString(convID) {
+			continue
+		}
+		convDir := filepath.Join(agyRoot, item.Name())
+		newest, err := newestFileModTime(convDir)
+		if err != nil {
+			return "", err
+		}
+		if newest.IsZero() {
+			continue
+		}
+		sessions = append(sessions, historyEntry{Name: item.Name(), ModTime: newest})
+	}
+	if len(sessions) == 0 {
+		return "", nil
+	}
+	newestHistory(sessions)
+	selectedDir := filepath.Join(agyRoot, sessions[0].Name)
+	convID := strings.ToLower(sessions[0].Name)
+
+	var destDataDir string
+	if a != nil {
+		_, destDataDir, err = a.resolveAgyTargetSlot("", convID)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		home, err := userhome.Dir()
+		if err != nil {
+			return "", err
+		}
+		destDataDir = filepath.Join(home, ".gemini", "antigravity-cli")
+	}
+	ctx := context.Background()
+	if a != nil && a.ctx != nil {
+		ctx = a.ctx
+	}
+	if err := restoreAgyConversation(ctx, selectedDir, destDataDir, convID); err != nil {
+		return "", err
+	}
+	return convID, nil
 }
 
 func newestJSONL(root string, exclude string) (string, error) {
@@ -688,7 +850,7 @@ func (a *app) importRemoteHistory(loaded projectschema.Loaded) (map[string]strin
 			return nil, err
 		}
 	}
-	return importProjectHistory(filepath.Join(temporary, "history"), loaded)
+	return a.importProjectHistory(filepath.Join(temporary, "history"), loaded)
 }
 
 type sshHistoryCommand struct {

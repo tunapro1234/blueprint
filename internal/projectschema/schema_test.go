@@ -49,6 +49,13 @@ func TestDecodeRejectsHistoryForUnsupportedRuntimes(t *testing.T) {
 	if _, err := Decode([]byte(input)); err == nil || !strings.Contains(err.Error(), "not supported with history file") {
 		t.Fatalf("unsupported history/runtime combination error = %v", err)
 	}
+
+	agyInput := strings.Replace(validSchemaYAML, "history: none", "history: file", 1)
+	agyInput = strings.Replace(agyInput, "runtime: codex", "runtime: agy", 1)
+	agyInput = strings.Replace(agyInput, "    launch: no-sandbox\n", "", 1)
+	if _, err := Decode([]byte(agyInput)); err != nil {
+		t.Fatalf("agy with history file should be accepted, got %v", err)
+	}
 }
 
 func TestValidateRejectsCyclesAndControlCharacters(t *testing.T) {

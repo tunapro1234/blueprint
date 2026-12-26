@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"blueprint/internal/cache"
+	bptmux "blueprint/internal/tmux"
 )
 
 func TestLifetimeDefaultsPreserveLegacyAndExplicitRunIntent(t *testing.T) {
@@ -141,5 +142,30 @@ func TestTranscriptMissingRequiresEvidence(t *testing.T) {
 	}
 	if TranscriptMissing(codexAgent) {
 		t.Fatal("existing Codex rollout was treated as missing")
+	}
+
+	agyHome := filepath.Join(root, "agy-home")
+	const agyID = "12345678-1234-4123-8123-1234567890ab"
+	agyAgent := Agent{
+		Name:   "agy-worker",
+		Launch: &bptmux.OpenOptions{Agy: true, ResumeID: agyID},
+		Local:  &cache.LocalBinding{Harness: "agy", Home: agyHome},
+	}
+	if !TranscriptMissing(agyAgent) {
+		t.Fatal("agy binding with missing DB and transcript was not detected as missing")
+	}
+	agyDB := filepath.Join(agyHome, ".gemini", "antigravity-cli", "conversations", agyID+".db")
+	if err := os.MkdirAll(filepath.Dir(agyDB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agyDB, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if TranscriptMissing(agyAgent) {
+		t.Fatal("existing agy conversation DB was treated as missing")
+	}
+	// Slot > 1 without Local.Home cannot prove absence from book alone.
+	if TranscriptMissing(Agent{Name: "agy-slot2", Launch: &bptmux.OpenOptions{Agy: true, ResumeID: agyID, NativeAccount: 2}}) {
+		t.Fatal("agy slot > 1 without Local.Home must stay conservative")
 	}
 }

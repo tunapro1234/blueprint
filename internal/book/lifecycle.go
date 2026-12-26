@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"blueprint/internal/cache"
+	"blueprint/internal/userhome"
 )
 
 const (
@@ -198,6 +199,41 @@ func TranscriptMissing(agent Agent) bool {
 			return nil
 		})
 		return err == nil && !found
+	}
+	// Antigravity stores each conversation under <home>/.gemini/antigravity-cli/
+	// as conversations/<id>.db and brain/<id>/.system_generated/logs/transcript*.jsonl.
+	// Only declare missing when the bound UUID and launch home are known and
+	// every native conversation file returns os.ErrNotExist.
+	if (agent.Launch != nil && agent.Launch.Agy) || (agent.Local != nil && agent.Local.Harness == "agy") {
+		id := ""
+		if agent.Launch != nil && agent.Launch.ResumeID != "" {
+			id = agent.Launch.ResumeID
+		} else {
+			id = AgyConversation(agent)
+		}
+		id = strings.ToLower(strings.TrimSpace(id))
+		if threadUUID.MatchString(id) {
+			home := ""
+			if agent.Local != nil && filepath.IsAbs(agent.Local.Home) {
+				home = agent.Local.Home
+			} else if agent.Launch == nil || agent.Launch.NativeAccount <= 1 {
+				home, _ = userhome.Dir()
+			}
+			if home != "" && filepath.IsAbs(home) {
+				dataDir := filepath.Join(home, ".gemini", "antigravity-cli")
+				agyFiles := []string{
+					filepath.Join(dataDir, "conversations", id+".db"),
+					filepath.Join(dataDir, "brain", id, ".system_generated", "logs", "transcript_full.jsonl"),
+					filepath.Join(dataDir, "brain", id, ".system_generated", "logs", "transcript.jsonl"),
+				}
+				for _, path := range agyFiles {
+					if _, err := os.Stat(path); err == nil || !errors.Is(err, os.ErrNotExist) {
+						return false
+					}
+				}
+				return true
+			}
+		}
 	}
 	return false
 }

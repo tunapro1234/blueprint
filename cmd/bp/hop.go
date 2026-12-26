@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,7 +22,7 @@ import (
 	"blueprint/internal/userhome"
 )
 
-const hopUsage = "usage: bp hop <agent> --to <peer> [--recursive] [--no-files] [--copy] [--delete-source] [--raw] [--dry-run] (an agent may name itself) | bp hop list [--json] | bp hop accept <id> [--dir <path>] [--parent <name>] [--resume] [--yes] | bp hop reject <id>"
+const hopUsage = "usage: bp hop <agent> --to <peer> [--recursive] [--no-files] [--copy] [--delete-source] [--raw] [--dry-run] (an agent may name itself) | bp hop list [--json] | bp hop accept <id> [--dir <path>] [--parent <name>] [--account <N|default>] [--resume] [--yes] | bp hop reject <id>"
 
 func (a *app) hopCommand(args []string) error {
 	if len(args) == 0 {
@@ -134,6 +136,9 @@ func (a *app) hopPush(args []string) (err error) {
 	plan, err := a.resolveHopAgent(name, agent, includeFiles)
 	if err != nil {
 		return err
+	}
+	if plan.cleanup != nil {
+		defer plan.cleanup()
 	}
 	spec, transcripts, harness := plan.spec, plan.transcripts, plan.harness
 	if len(transcripts) == 0 && !includeFiles {
@@ -310,13 +315,14 @@ type hopAgentPlan struct {
 	transcripts []hop.TranscriptFile
 	folder      string
 	harness     string
+	cleanup     func()
 }
 
 // resolveHopAgent turns an agentbook record into a packable plan: the portable
-// spec plus, for Claude, the resolved conversation transcript and its subagent
-// files. A non-Claude harness carries its thread id but not a transcript. It
-// does not enforce "something to carry"; the caller decides, since a recursive
-// hop keeps an empty agent to preserve the hierarchy.
+// spec plus, for Claude and Antigravity, the resolved conversation files. Other
+// harnesses carry their thread id but not a transcript. It does not enforce
+// "something to carry"; the caller decides, since a recursive hop keeps an
+// empty agent to preserve the hierarchy.
 func (a *app) resolveHopAgent(name string, agent book.Agent, includeFiles bool) (hopAgentPlan, error) {
 	if agent.Folder == "" {
 		return hopAgentPlan{}, fmt.Errorf("agent %s has no recorded folder", name)
@@ -335,7 +341,9 @@ func (a *app) resolveHopAgent(name string, agent book.Agent, includeFiles bool) 
 		Nickname:      agent.Nickname, Role: agent.Role, Class: agent.Class, Color: agent.Color,
 	}
 	var transcripts []hop.TranscriptFile
-	if harness == "claude" {
+	var cleanup func()
+	switch harness {
+	case "claude":
 		resumeID := ""
 		if agent.Launch != nil {
 			resumeID = agent.Launch.ResumeID
@@ -348,10 +356,35 @@ func (a *app) resolveHopAgent(name string, agent book.Agent, includeFiles bool) 
 			transcripts = append(transcripts, hop.TranscriptFile{AbsPath: path, Name: spec.SessionID + ".jsonl"})
 			transcripts = appendSubagentTranscripts(transcripts, filepath.Join(filepath.Dir(path), spec.SessionID, "subagents"), spec.SessionID)
 		}
-	} else {
-		fmt.Fprintf(a.err, "NOTE: conversation-file carry is implemented for Claude; %s thread id is carried but its transcript is not\n", harness)
+	case "agy":
+		convID := agyConversationIDForAgent(agent)
+		if convID == "" {
+			fmt.Fprintf(a.err, "WARNING: could not resolve %s Antigravity conversation id; hopping without the conversation\n", name)
+		} else {
+			dataDir, err := a.agyDataDirForAgent(agent)
+			if err != nil {
+				return hopAgentPlan{}, fmt.Errorf("resolve %s Antigravity data directory: %w", name, err)
+			}
+			snap, err := collectAgyConversation(a.ctx, dataDir, convID)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					fmt.Fprintf(a.err, "WARNING: could not resolve %s Antigravity conversation: %v; hopping without the conversation\n", name, err)
+				} else {
+					return hopAgentPlan{}, fmt.Errorf("snapshot %s Antigravity conversation %s: %w", name, convID, err)
+				}
+			} else {
+				spec.SessionID = snap.ConvID
+				spec.ThreadID = snap.ConvID
+				for _, f := range snap.Files {
+					transcripts = append(transcripts, hop.TranscriptFile{AbsPath: f.AbsPath, Name: f.RelPath})
+				}
+				cleanup = snap.Cleanup
+			}
+		}
+	default:
+		fmt.Fprintf(a.err, "NOTE: conversation-file carry is implemented for Claude and Antigravity; %s thread id is carried but its transcript is not\n", harness)
 	}
-	return hopAgentPlan{spec: spec, transcripts: transcripts, folder: agent.Folder, harness: harness}, nil
+	return hopAgentPlan{spec: spec, transcripts: transcripts, folder: agent.Folder, harness: harness, cleanup: cleanup}, nil
 }
 
 // subtreeOrder returns the root and all its descendants in parent-first order,
@@ -403,10 +436,19 @@ func (a *app) hopPushTree(fleet book.Fleet, root, peer string, includeFiles, raw
 		}
 	}
 	var writeAgents []hop.TreeWriteAgent
+	var cleanups []func()
+	defer func() {
+		for _, fn := range cleanups {
+			fn()
+		}
+	}()
 	for _, name := range order {
 		plan, err := a.resolveHopAgent(name, fleet.Agents[name], includeFiles)
 		if err != nil {
 			return err
+		}
+		if plan.cleanup != nil {
+			cleanups = append(cleanups, plan.cleanup)
 		}
 		parent := fleet.Parents[name]
 		if name == root {
@@ -550,10 +592,10 @@ func (a *app) hopReject(args []string) error {
 // bundle: hop.Read re-validates every entry and caps the extracted size.
 func (a *app) hopAccept(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: bp hop accept <id> [--dir <path>] [--parent <name>] [--resume] [--yes]")
+		return fmt.Errorf("usage: bp hop accept <id> [--dir <path>] [--parent <name>] [--account <N|default>] [--resume] [--yes]")
 	}
 	id := args[0]
-	targetDir, parent, yes, resume := "", "", false, false
+	targetDir, parent, accountSelector, yes, resume := "", "", "", false, false
 	for i := 1; i < len(args); i++ {
 		switch args[i] {
 		case "--dir":
@@ -568,6 +610,12 @@ func (a *app) hopAccept(args []string) error {
 			}
 			i++
 			parent = args[i]
+		case "--account":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return fmt.Errorf("--account requires an account selector")
+			}
+			i++
+			accountSelector = args[i]
 		case "--resume":
 			resume = true
 		case "--yes":
@@ -592,7 +640,7 @@ func (a *app) hopAccept(args []string) error {
 		return fmt.Errorf("inspect bundle: %w", perr)
 	}
 	if format == hop.TreeFormat {
-		return a.hopAcceptTree(id, meta, targetDir, parent, resume, yes)
+		return a.hopAcceptTree(id, meta, targetDir, parent, accountSelector, resume, yes)
 	}
 	name := meta.Header.Agent
 	if a.hasSession(name) {
@@ -613,12 +661,6 @@ func (a *app) hopAccept(args []string) error {
 	if err != nil {
 		return err
 	}
-	if entries, err := os.ReadDir(absDir); err == nil && len(entries) > 0 && !yes {
-		return fmt.Errorf("target %s is not empty; pass --dir <empty path> or --yes to merge into it", absDir)
-	}
-	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		return err
-	}
 
 	bundle, err := os.Open(p2p.HopBundlePath(a.config.StateDir, meta))
 	if err != nil {
@@ -634,11 +676,25 @@ func (a *app) hopAccept(args []string) error {
 	if err != nil {
 		return fmt.Errorf("extract bundle: %w", err)
 	}
+	if manifest.IncludeFiles {
+		if entries, err := os.ReadDir(absDir); err == nil && len(entries) > 0 && !yes {
+			return fmt.Errorf("target %s is not empty; pass --dir <empty path> or --yes to merge into it", absDir)
+		}
+	}
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		return err
+	}
 
 	if err := mergeTree(filepath.Join(extractDir, "work"), absDir); err != nil {
 		return fmt.Errorf("place files: %w", err)
 	}
-	if manifest.Agent.Harness == "claude" {
+	agySlot := 0
+	convID := strings.ToLower(strings.TrimSpace(manifest.Agent.SessionID))
+	if convID == "" && manifest.Agent.Harness == "agy" {
+		convID = strings.ToLower(strings.TrimSpace(manifest.Agent.ThreadID))
+	}
+	switch manifest.Agent.Harness {
+	case "claude":
 		projDir := bptmux.ClaudeProjectDir(absDir)
 		if err := os.MkdirAll(projDir, 0o755); err != nil {
 			return err
@@ -646,17 +702,38 @@ func (a *app) hopAccept(args []string) error {
 		if err := mergeTree(filepath.Join(extractDir, "transcript"), projDir); err != nil {
 			return fmt.Errorf("place transcript: %w", err)
 		}
+	case "agy":
+		transcriptDir := filepath.Join(extractDir, "transcript")
+		hasTranscript := false
+		if entries, statErr := os.ReadDir(transcriptDir); statErr == nil && len(entries) > 0 {
+			hasTranscript = true
+		}
+		if hasTranscript && convID == "" {
+			return fmt.Errorf("Antigravity hop bundle carries conversation files without a conversation id")
+		}
+		if hasTranscript || accountSelector != "" {
+			slot, destDataDir, err := a.resolveAgyTargetSlot(accountSelector, convID)
+			if err != nil {
+				return fmt.Errorf("resolve Antigravity account: %w", err)
+			}
+			agySlot = slot
+			if hasTranscript {
+				if err := restoreAgyConversation(a.ctx, transcriptDir, destDataDir, convID); err != nil {
+					return fmt.Errorf("place Antigravity conversation: %w", err)
+				}
+			}
+		}
 	}
 	fmt.Fprintf(a.out, "hop %s: materialized %s into %s\n", id, name, absDir)
 
-	openArgs := []string{name, absDir, "--resume"}
-	if manifest.Agent.Harness == "claude" && manifest.Agent.SessionID != "" {
-		openArgs = append(openArgs, "--thread", manifest.Agent.SessionID)
+	openArgs := hopOpenArgs(name, absDir, manifest.Agent.Harness, convID, parent, accountSelector, agySlot)
+	openAgent := a.open
+	if a.openForHop != nil {
+		openAgent = a.openForHop
 	}
-	openArgs = append(openArgs, harnessFlag(manifest.Agent.Harness)...)
-	if err := a.open(openArgs); err != nil {
+	if err := openAgent(openArgs); err != nil {
 		fmt.Fprintf(a.err, "materialized but could not resume automatically: %v\n", err)
-		fmt.Fprintf(a.err, "  files are at %s; resume manually with: bp open %s %s --resume\n", absDir, name, absDir)
+		fmt.Fprintf(a.err, "  files are at %s; resume manually with: bp open %s\n", absDir, strings.Join(openArgs, " "))
 		return nil
 	}
 	if err := p2p.RemoveHopStaging(a.config.StateDir, id); err != nil {
@@ -671,7 +748,7 @@ func (a *app) hopAccept(args []string) error {
 // unless --resume is given, so accepting a whole hierarchy never starts dozens
 // of sessions at once. As in a single accept, hop.ReadTree re-validates the
 // bundle and caps its size before anything is written.
-func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent string, resume, yes bool) error {
+func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent, accountSelector string, resume, yes bool) error {
 	base := targetBase
 	if base == "" {
 		cwd, err := os.Getwd()
@@ -707,6 +784,8 @@ func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent 
 	paths := book.Paths(a.config.Agentbooks)
 	usedDirs := map[string]bool{}
 	dirFor := map[string]string{}
+	slotFor := map[string]int{}
+	convFor := map[string]string{}
 	// manifest.Agents is parent-first, so a parent is always registered before
 	// its children.
 	for _, ta := range manifest.Agents {
@@ -723,8 +802,10 @@ func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent 
 		}
 		usedDirs[absDir] = true
 		dirFor[name] = absDir
-		if entries, err := os.ReadDir(absDir); err == nil && len(entries) > 0 && !yes {
-			return fmt.Errorf("target %s (for %s) is not empty; pass --yes to merge or --dir an empty base", absDir, name)
+		if len(manifest.AgentFiles(name, "work")) > 0 {
+			if entries, err := os.ReadDir(absDir); err == nil && len(entries) > 0 && !yes {
+				return fmt.Errorf("target %s (for %s) is not empty; pass --yes to merge or --dir an empty base", absDir, name)
+			}
 		}
 		if err := os.MkdirAll(absDir, 0o755); err != nil {
 			return err
@@ -732,7 +813,13 @@ func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent 
 		if err := mergeTree(filepath.Join(extractDir, "agents", name, "work"), absDir); err != nil {
 			return fmt.Errorf("place files for %s: %w", name, err)
 		}
-		if ta.Agent.Harness == "claude" {
+		convID := strings.ToLower(strings.TrimSpace(ta.Agent.SessionID))
+		if convID == "" && ta.Agent.Harness == "agy" {
+			convID = strings.ToLower(strings.TrimSpace(ta.Agent.ThreadID))
+		}
+		convFor[name] = convID
+		switch ta.Agent.Harness {
+		case "claude":
 			projDir := bptmux.ClaudeProjectDir(absDir)
 			if err := os.MkdirAll(projDir, 0o755); err != nil {
 				return err
@@ -740,12 +827,37 @@ func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent 
 			if err := mergeTree(filepath.Join(extractDir, "agents", name, "transcript"), projDir); err != nil {
 				return fmt.Errorf("place transcript for %s: %w", name, err)
 			}
+		case "agy":
+			transcriptDir := filepath.Join(extractDir, "agents", name, "transcript")
+			hasTranscript := false
+			if entries, statErr := os.ReadDir(transcriptDir); statErr == nil && len(entries) > 0 {
+				hasTranscript = true
+			}
+			if hasTranscript && convID == "" {
+				return fmt.Errorf("Antigravity subtree bundle carries conversation files for %s without a conversation id", name)
+			}
+			if hasTranscript || accountSelector != "" {
+				slot, destDataDir, err := a.resolveAgyTargetSlot(accountSelector, convID)
+				if err != nil {
+					return fmt.Errorf("resolve Antigravity account for %s: %w", name, err)
+				}
+				slotFor[name] = slot
+				if hasTranscript {
+					if err := restoreAgyConversation(a.ctx, transcriptDir, destDataDir, convID); err != nil {
+						return fmt.Errorf("place Antigravity conversation for %s: %w", name, err)
+					}
+				}
+			}
 		}
 		parent := ta.Parent
 		if name == manifest.Root {
 			parent = rootParent // the subtree root attaches under the chosen local parent
 		}
-		reg := book.Registration{Parent: parent, Role: ta.Agent.Role, Launch: hopLaunch(ta.Agent.Harness, ta.Agent.SessionID)}
+		launch := hopLaunch(ta.Agent.Harness, convID)
+		if ta.Agent.Harness == "agy" && slotFor[name] > 0 {
+			launch.NativeAccount = slotFor[name]
+		}
+		reg := book.Registration{Parent: parent, Role: ta.Agent.Role, Launch: launch}
 		if err := book.SetStatus(paths, name, "closed", absDir, reg); err != nil {
 			return fmt.Errorf("register %s: %w", name, err)
 		}
@@ -763,24 +875,49 @@ func (a *app) hopAcceptTree(id string, meta p2p.HopMeta, targetBase, rootParent 
 		return p2p.RemoveHopStaging(a.config.StateDir, id)
 	}
 	// Opt-in resume: launch parent-first.
+	openAgent := a.open
+	if a.openForHop != nil {
+		openAgent = a.openForHop
+	}
 	for _, ta := range manifest.Agents {
 		name := ta.Agent.Name
-		openArgs := []string{name, dirFor[name], "--resume"}
-		if ta.Agent.Harness == "claude" && ta.Agent.SessionID != "" {
-			openArgs = append(openArgs, "--thread", ta.Agent.SessionID)
-		}
-		openArgs = append(openArgs, harnessFlag(ta.Agent.Harness)...)
-		if err := a.open(openArgs); err != nil {
+		openArgs := hopOpenArgs(name, dirFor[name], ta.Agent.Harness, convFor[name], "", accountSelector, slotFor[name])
+		if err := openAgent(openArgs); err != nil {
 			fmt.Fprintf(a.err, "materialized but could not resume %s: %v (files at %s)\n", name, err, dirFor[name])
 		}
 	}
 	return p2p.RemoveHopStaging(a.config.StateDir, id)
 }
 
+func hopOpenArgs(name, absDir, harness, sessionID, parent, accountSelector string, agySlot int) []string {
+	openArgs := []string{name, absDir}
+	if harness == "agy" {
+		if sessionID != "" {
+			openArgs = append(openArgs, "--resume", "--thread", sessionID)
+		}
+	} else {
+		openArgs = append(openArgs, "--resume")
+		if harness == "claude" && sessionID != "" {
+			openArgs = append(openArgs, "--thread", sessionID)
+		}
+	}
+	if parent != "" {
+		openArgs = append(openArgs, "--parent", parent)
+	}
+	if harness == "agy" {
+		if accountSelector != "" {
+			openArgs = append(openArgs, "--account", accountSelector)
+		} else if agySlot > 1 {
+			openArgs = append(openArgs, "--account", strconv.Itoa(agySlot))
+		}
+	}
+	openArgs = append(openArgs, harnessFlag(harness)...)
+	return openArgs
+}
+
 // hopLaunch reconstructs a minimal launch record so a hopped agent, registered
-// closed, revives in the right harness. Claude resumes by session; the other
-// harnesses carry only their mode (matching single-agent accept, which does not
-// restore a non-Claude transcript).
+// closed, revives in the right harness. Claude and Antigravity resume by
+// conversation/session id; the other harnesses carry only their mode.
 func hopLaunch(harness, sessionID string) *bptmux.OpenOptions {
 	switch harness {
 	case "codex":
@@ -788,7 +925,12 @@ func hopLaunch(harness, sessionID string) *bptmux.OpenOptions {
 	case "hermes":
 		return &bptmux.OpenOptions{Hermes: true}
 	case "agy":
-		return &bptmux.OpenOptions{Agy: true}
+		o := &bptmux.OpenOptions{Agy: true}
+		if sessionID != "" {
+			o.Resume = true
+			o.ResumeID = strings.ToLower(sessionID)
+		}
+		return o
 	case "opencode":
 		return &bptmux.OpenOptions{OpenCode: true}
 	default:

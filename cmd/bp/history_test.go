@@ -436,6 +436,105 @@ func TestExtractHistoryTarRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestAgyHistoryExportRefreshPruneAndImport(t *testing.T) {
+	requireSQLite3(t)
+	t.Setenv("AGENTBOOK", "")
+	t.Setenv("BP_AGY_BASE_HOME", "")
+	root := t.TempDir()
+	srcHome := filepath.Join(root, "src-home")
+	dstHome := filepath.Join(root, "dst-home")
+	t.Setenv("HOME", srcHome)
+
+	source := filepath.Join(root, "a", "proj")
+	destination := filepath.Join(root, "b", "proj")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(destination, projectschema.Directory), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePortableSchema(t, source, "agy")
+
+	const firstID = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+	const secondID = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	srcData := filepath.Join(srcHome, ".gemini", "antigravity-cli")
+	makeTestAgyConversation(t, srcData, firstID, true, "first agy turn")
+
+	bookPath := filepath.Join(t.TempDir(), "agentbook.json")
+	writeSchemaBook(t, bookPath, "worker", []book.Agent{{
+		Name:   "worker",
+		Folder: source,
+		Status: "closed",
+		Launch: &bptmux.OpenOptions{Agy: true, Resume: true, ResumeID: firstID},
+	}})
+	a := &app{config: bpconfig.Config{Agentbooks: []string{bookPath}}, out: schemaOutput(t), err: schemaOutput(t)}
+	if err := a.exportHistory(historyExportOptions{Project: source, Keep: 1}); err != nil {
+		t.Fatalf("first agy export: %v", err)
+	}
+
+	// Updating the same conversation and re-exporting must refresh cleanly instead of failing with conflict.
+	transcriptPath := filepath.Join(srcData, "brain", firstID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.WriteFile(transcriptPath, []byte("{\"step\":1}\n{\"step\":2}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.exportHistory(historyExportOptions{Project: source, Keep: 1}); err != nil {
+		t.Fatalf("refresh agy export: %v", err)
+	}
+	portableTranscript := filepath.Join(source, projectschema.Directory, "history", "worker", "agy", firstID, "brain", firstID, ".system_generated", "logs", "transcript.jsonl")
+	if data, err := os.ReadFile(portableTranscript); err != nil || !strings.Contains(string(data), `"step":2`) {
+		t.Fatalf("refreshed portable agy transcript = %q, %v", data, err)
+	}
+
+	// Exporting a second newer conversation with Keep=1 must prune the first conversation directory.
+	makeTestAgyConversation(t, srcData, secondID, false, "second agy turn")
+	newer := time.Now().Add(2 * time.Hour)
+	for _, rel := range []string{
+		filepath.Join("conversations", secondID+".db"),
+		filepath.Join("brain", secondID, ".system_generated", "logs", "transcript.jsonl"),
+	} {
+		if err := os.Chtimes(filepath.Join(srcData, rel), newer, newer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSchemaBook(t, bookPath, "worker", []book.Agent{{
+		Name:   "worker",
+		Folder: source,
+		Status: "closed",
+		Launch: &bptmux.OpenOptions{Agy: true, Resume: true, ResumeID: secondID},
+	}})
+	if err := a.exportHistory(historyExportOptions{Project: source, Keep: 1}); err != nil {
+		t.Fatalf("second agy export: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(source, projectschema.Directory, "history", "worker", "agy", firstID)); !os.IsNotExist(err) {
+		t.Fatalf("older agy conversation was not pruned: %v", err)
+	}
+
+	// Move portable history to destination project and import into a fresh destination HOME.
+	if err := os.WriteFile(projectschema.Path(destination), mustReadFile(t, projectschema.Path(source)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destPortable := filepath.Join(destination, projectschema.Directory, "history")
+	if err := copyTestTree(filepath.Join(source, projectschema.Directory, "history"), destPortable); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := projectschema.Load(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dstHome)
+	resume, err := importProjectHistory(destPortable, loaded)
+	if err != nil || resume["worker"] != secondID {
+		t.Fatalf("agy import result = %v, %v; want %s", resume, err, secondID)
+	}
+	dstDB := filepath.Join(dstHome, ".gemini", "antigravity-cli", "conversations", secondID+".db")
+	if err := verifySQLiteFileHeader(dstDB); err != nil {
+		t.Fatalf("imported agy DB invalid: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstHome, ".gemini", "antigravity-cli", "annotations", secondID+".pbtxt")); err != nil {
+		t.Fatalf("imported agy annotations missing: %v", err)
+	}
+}
+
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)

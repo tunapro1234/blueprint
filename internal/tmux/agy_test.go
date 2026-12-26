@@ -640,3 +640,112 @@ func TestAgyPlaceholdersLaggingFooterAndVimModes(t *testing.T) {
 		t.Fatalf("active client after paste: err=%v enters=%d (want UnverifiedClientActive, 0 enters)", err, enters)
 	}
 }
+
+func TestAgyActiveItemsTrayBelowComposer(t *testing.T) {
+	const sep = "──────────────────────────────────────────────────"
+	footer := "-- INSERT -- ? for shortcuts        auto · Gemini Neon"
+
+	// 1. Active subagent + background task tray separated by an extra border
+	// below the composer: empty idle composer stays ready and deliverable.
+	borderedTray := strings.Join([]string{
+		"Antigravity CLI",
+		"ready",
+		sep,
+		">",
+		sep,
+		" ● Agent(self: investigate status bar)",
+		" ● [23:01:12] python train.py running",
+		sep,
+		footer,
+		"bp agy · idle",
+		"",
+	}, "\n")
+	if !AgyReady(borderedTray) || Typing(borderedTray) || ComposerContentBlockReason(borderedTray, nil) != "" {
+		t.Fatalf("bordered active-items tray blocked idle composer: ready=%v typing=%v reason=%q",
+			AgyReady(borderedTray), Typing(borderedTray), ComposerContentBlockReason(borderedTray, nil))
+	}
+
+	// 2. Same tray while composer holds a user draft: draft MUST still be read
+	// and protected as foreign text.
+	borderedDraft := strings.Replace(borderedTray, "\n>\n", "\n> half written user draft\n", 1)
+	if !Typing(borderedDraft) || ComposerContentBlockReason(borderedDraft, nil) != BlockedByForeignText {
+		t.Fatalf("user draft above active-items tray was not protected: typing=%v reason=%q",
+			Typing(borderedDraft), ComposerContentBlockReason(borderedDraft, nil))
+	}
+	if !ExactText(borderedDraft, "half written user draft") {
+		t.Fatalf("exact text mismatch above active-items tray")
+	}
+
+	// 3. Unbordered active-items tray directly between composer border and footer.
+	unborderedTray := strings.Join([]string{
+		"Antigravity CLI",
+		"ready",
+		sep,
+		">",
+		sep,
+		" ● [23:01:12] python train.py running",
+		" ● Swarm(review-team)",
+		footer,
+		"bp agy · idle",
+		"",
+	}, "\n")
+	if !AgyReady(unborderedTray) || Typing(unborderedTray) {
+		t.Fatalf("unbordered active-items tray blocked idle composer: ready=%v typing=%v",
+			AgyReady(unborderedTray), Typing(unborderedTray))
+	}
+
+	// 4. Active-items tray during working state (post-submit verification).
+	workingTray := strings.Join([]string{
+		"⣻ Generating...",
+		sep,
+		">",
+		sep,
+		" ● Agent(self: background worker)",
+		sep,
+		"-- INSERT -- esc to cancel          auto · Gemini Neon",
+		"bp agy · working",
+		"",
+	}, "\n")
+	if box, _, ok := agyComposerBox(workingTray); !ok || box != "" {
+		t.Fatalf("working tray should leave cleared composer readable: ok=%v box=%q", ok, box)
+	}
+	if AgyReady(workingTray) || !Busy(workingTray) {
+		t.Fatalf("working tray must stay busy: ready=%v busy=%v", AgyReady(workingTray), Busy(workingTray))
+	}
+
+	// 5. Focused tray (selection cursor or navigation footer) and modal/unknown
+	// blocks between borders MUST remain rejected (fail-closed).
+	focusedCursor := strings.Join([]string{
+		"Antigravity CLI",
+		sep,
+		">",
+		sep,
+		"> ● Agent(self: selected)",
+		sep,
+		footer,
+		"bp agy · idle",
+		"",
+	}, "\n")
+	if AgyReady(focusedCursor) {
+		t.Fatalf("focused active-items tray with cursor was accepted as ready")
+	}
+	focusedFooter := strings.Replace(borderedTray, footer, "↑/↓ Navigate · enter Select · esc Close", 1)
+	if AgyReady(focusedFooter) {
+		t.Fatalf("focused active-items tray with navigation footer was accepted as ready")
+	}
+	dialogBlock := strings.Join([]string{
+		"Antigravity CLI",
+		sep,
+		">",
+		sep,
+		"Allow tool execution?",
+		"1. Allow once",
+		sep,
+		footer,
+		"bp agy · idle",
+		"",
+	}, "\n")
+	if AgyReady(dialogBlock) {
+		t.Fatalf("non-tray dialog block between borders was accepted as ready")
+	}
+}

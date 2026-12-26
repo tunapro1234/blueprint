@@ -63,6 +63,75 @@ func agyWorkingCancelFooter(raw string) bool {
 	return true
 }
 
+// agyActiveItemsMaxRows bounds the height of agy 1.6's active-items tray
+// (subagents, background tasks, swarms) drawn between the composer and footer.
+const agyActiveItemsMaxRows = 12
+
+var agyTrayMoreMark = regexp.MustCompile(`^(?:[↑↓]|…|\.\.\.)\s*\d+\s+more\b`)
+
+// agyActiveItemBullet reports whether plain starts with one of agy's status
+// bullet or spinner glyphs used for unfocused active-items tray rows (such as
+// "● Agent(self: ...)", "● [12:34:56] ... running", "● Swarm(...)", "○ ...",
+// or a braille spinner).
+func agyActiveItemBullet(plain string) bool {
+	runes := []rune(plain)
+	if len(runes) < 3 {
+		return false
+	}
+	first := runes[0]
+	isGlyph := first == '●' || first == '○' || first == '◉' || first == '◎' ||
+		first == '◐' || first == '◑' || first == '◒' || first == '◓' ||
+		(first >= 0x2800 && first <= 0x28FF)
+	return isGlyph && runes[1] == ' '
+}
+
+func agyRowHasDialogHint(plain string) bool {
+	lower := strings.ToLower(plain)
+	for _, marker := range []string{"enter to", "enter confirm", "enter select", "approve", "allow once", "tab complete", "navigate", "esc to"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// agyActiveItemsBlock reports whether rows strictly between two matching
+// borders form an unfocused agy active-items tray (active subagents,
+// background tasks, or swarms) rather than the composer or a modal dialog.
+func agyActiveItemsBlock(rows []string) bool {
+	if len(rows) == 0 || len(rows) > agyActiveItemsMaxRows {
+		return false
+	}
+	bullets := 0
+	for _, raw := range rows {
+		plain := strings.TrimSpace(ansiSeq.ReplaceAllString(raw, ""))
+		if plain == "" {
+			continue
+		}
+		if strings.HasPrefix(plain, ">") || strings.HasPrefix(plain, "❯") || strings.HasPrefix(plain, "›") {
+			return false
+		}
+		if agyRowHasDialogHint(plain) {
+			return false
+		}
+		switch {
+		case agyActiveItemBullet(plain):
+			bullets++
+		case agyTrayMoreMark.MatchString(plain):
+			// Tray overflow indicator ("↓ 2 more", "… 3 more").
+		case bullets > 0:
+			// Wrapped continuation line of a preceding active-item row.
+			untrimmed := ansiSeq.ReplaceAllString(raw, "")
+			if !strings.HasPrefix(untrimmed, "  ") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return bullets > 0
+}
+
 // agyFooterWorking reports whether an agy pane's live footer shows its
 // active-turn "esc to cancel" hint — even if the bottom "bp agy · idle"
 // status line has not yet caught up to "bp agy · working".
@@ -183,7 +252,9 @@ func agyComposerBox(pane string) (string, int, bool) {
 	}
 	rows := strings.Split(strings.TrimRight(pane, " \r\t\n"), "\n")
 	bottom := -1
-	for i := len(rows) - 2; i >= 0 && i >= len(rows)-5; i-- {
+	footerLimit := len(rows) - 5
+	trayRowsBelowBorder := 0
+	for i := len(rows) - 2; i >= 0 && i >= footerLimit; i-- {
 		raw := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], ""))
 		if isComposerBorder(raw) && len([]rune(raw)) >= 12 {
 			bottom = i
@@ -210,18 +281,45 @@ func agyComposerBox(pane string) (string, int, bool) {
 		if strings.Contains(lower, "esc") && !workingCancel {
 			return "", -1, false
 		}
+		// Allow an unbordered active-items tray row directly above the footer.
+		if (agyActiveItemBullet(raw) || agyTrayMoreMark.MatchString(raw)) && trayRowsBelowBorder < agyActiveItemsMaxRows {
+			trayRowsBelowBorder++
+			footerLimit--
+			continue
+		}
 		insertFooter := raw == "-- INSERT --" || strings.HasPrefix(raw, "-- INSERT -- ")
 		if raw != "" && !strings.HasPrefix(raw, "? for shortcuts") && !insertFooter && !strings.Contains(raw, " · ") && !workingCancel {
 			return "", -1, false
 		}
 	}
-	for top := bottom - 2; top >= 0 && bottom-top <= composerBoxMaxRows; top-- {
-		border := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[top], ""))
-		if !isComposerBorder(border) {
-			continue
+	if bottom < 0 {
+		return "", -1, false
+	}
+	// agy 1.6 draws an active-items tray (running subagents, background tasks,
+	// swarms) between the composer's bottom border and the footer with its own
+	// lower horizontal border. Skip at most one proven unfocused tray block so
+	// bottom points to the composer's real bottom border.
+	bottomBorder := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[bottom], ""))
+	for traySkipped := false; ; {
+		top := -1
+		for cand := bottom - 2; cand >= 0 && bottom-cand <= composerBoxMaxRows; cand-- {
+			border := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[cand], ""))
+			if !isComposerBorder(border) {
+				continue
+			}
+			if border != bottomBorder {
+				return "", -1, false
+			}
+			top = cand
+			break
 		}
-		if border != strings.TrimSpace(ansiSeq.ReplaceAllString(rows[bottom], "")) {
+		if top < 0 {
 			return "", -1, false
+		}
+		if !traySkipped && agyActiveItemsBlock(rows[top+1:bottom]) {
+			bottom = top
+			traySkipped = true
+			continue
 		}
 		body := make([]string, 0, bottom-top)
 		nonEmpty := false
@@ -232,6 +330,11 @@ func agyComposerBox(pane string) (string, int, bool) {
 					return "", -1, false
 				}
 				plain = strings.TrimSpace(string([]rune(plain)[1:]))
+				// A cursor ">" directly before an active-item bullet ("● Agent(...)")
+				// indicates a focused active-items tray, not the prompt editor.
+				if agyActiveItemBullet(plain) {
+					return "", -1, false
+				}
 			}
 			line := plain
 			// Strip muted-gray (\x1b[90m) placeholders/ghost hints while keeping
@@ -257,7 +360,6 @@ func agyComposerBox(pane string) (string, int, bool) {
 		}
 		return joined, top, true
 	}
-	return "", -1, false
 }
 
 func AgyReady(pane string) bool {

@@ -240,6 +240,31 @@ func TestClaudeAccountsKeepAliveScopeAndWeekly(t *testing.T) {
 	}
 }
 
+func TestDefaultHarnessYAMLAndJSONValidation(t *testing.T) {
+	c, err := yamlConfig(t, "config.yaml", "{}")
+	if err != nil || c.DefaultHarness != "" {
+		t.Fatalf("default=%q err=%v", c.DefaultHarness, err)
+	}
+	for _, h := range []string{"agy", "claude", "codex", "opencode", "hermes"} {
+		c, err := yamlConfig(t, "config.yaml", "defaultHarness: "+h+"\n")
+		if err != nil || c.DefaultHarness != h {
+			t.Fatalf("yaml defaultHarness=%q want %q, err=%v", c.DefaultHarness, h, err)
+		}
+		c, err = yamlConfig(t, "config.json", fmt.Sprintf(`{"defaultHarness":%q}`, h))
+		if err != nil || c.DefaultHarness != h {
+			t.Fatalf("json defaultHarness=%q want %q, err=%v", c.DefaultHarness, h, err)
+		}
+	}
+	for _, bad := range []string{"Agy", "gemini", "none", "auto"} {
+		if _, err := yamlConfig(t, "config.yaml", "defaultHarness: "+bad+"\n"); err == nil || !strings.Contains(err.Error(), "defaultHarness") {
+			t.Fatalf("yaml accepted invalid defaultHarness %q: %v", bad, err)
+		}
+		if _, err := yamlConfig(t, "config.json", fmt.Sprintf(`{"defaultHarness":%q}`, bad)); err == nil || !strings.Contains(err.Error(), "defaultHarness") {
+			t.Fatalf("json accepted invalid defaultHarness %q: %v", bad, err)
+		}
+	}
+}
+
 func TestClaudeAccountsDefaultsOverridesAndValidation(t *testing.T) {
 	c, err := yamlConfig(t, "config.yaml", "{}")
 	if err != nil || !reflect.DeepEqual(c.ClaudeAccounts, DefaultClaudeAccounts()) || c.ClaudeAccounts.AutoSwitch || c.ClaudeAccounts.Threshold != 90 || c.ClaudeAccounts.KeepAlive || c.ClaudeAccounts.KeepAliveModel != "haiku" {

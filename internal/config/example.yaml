@@ -21,6 +21,10 @@ localMouse: true
 # Off: sessions open without it and a resumed session that reconnects is disconnected.
 remoteControlOnOpen: false
 
+# Default harness for `bp open <name> <dir>` when no harness flag is passed and the
+# agent has no recorded launch yet: agy, claude, codex, opencode, or hermes.
+# defaultHarness: agy
+
 # Throwaway agents launched through bp run are archived after they close.
 # bp open remains persistent unless --ephemeral is supplied.
 lifecycle:

@@ -565,6 +565,7 @@ the older decoding and recovery against the real composer classifier):
 | `waBridge`, `waOutbox`, `waStore` | Existing WhatsApp integration |
 | `codex.sockets` | Read-only Codex app-server observation sockets |
 | `codex.disabled` | Installation policy: bp starts no new Codex sessions (see below) |
+| `defaultHarness` | Default harness for unflagged `bp open <name> <dir>` when an agent has no recorded launch (`agy`, `claude`, `codex`, `opencode`, `hermes`) |
 | `ntfy.url`, `ntfy.topic`, `ntfy.token` | Existing notification integration |
 | `claudeAccounts.autoSwitch`, `.threshold`, `.weeklyThreshold`, `.cooldownMinutes`, `.pollMinutes`, `.limits`, `.keepAlive`, `.keepAliveModel`, `.keepAliveScope`, `.keepAliveWeekly`, `.preferredYieldHours`, `.backup.switchOrder`, `.backup.stagger`, `.backup.keepAliveBackups` | Claude account auto-switching, per-account caps, preferred and backup accounts and keepalive (see above) |
 | `fed.mode`, `fed.listen`, `fed.hub`, `fed.peerName`, `fed.token`, `fed.expose` | Existing federation settings |

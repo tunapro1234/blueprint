@@ -1534,6 +1534,13 @@ func codexContext(usage *codexrpc.ThreadTokenUsage) string {
 
 // unverifiedCause pulls the named cause off an ErrUnverified, falling back to a
 // plain description for an error that carries none.
+func setOpenHarness(opts *bptmux.OpenOptions, harness string) {
+	opts.Codex = harness == "codex"
+	opts.Hermes = harness == "hermes"
+	opts.OpenCode = harness == "opencode"
+	opts.Agy = harness == "agy"
+}
+
 func unverifiedCause(err error) string {
 	if err == nil {
 		return "unverified in pane"
@@ -1567,7 +1574,12 @@ func (a *app) open(args []string) error {
 			return err
 		}
 	}
-	opts := bptmux.OpenOptions{Legacy: a.config.Legacy, Codex: true}
+	opts := bptmux.OpenOptions{Legacy: a.config.Legacy}
+	defaultHarness := a.config.DefaultHarness
+	if defaultHarness == "" {
+		defaultHarness = "codex"
+	}
+	setOpenHarness(&opts, defaultHarness)
 	// Reopening preserves a registered launch; explicit flags can select a new one.
 	stored, _ := book.LoadFleet(book.Paths(a.config.Agentbooks))
 	if launch := stored.Agents[name].Launch; launch != nil {
@@ -1686,7 +1698,7 @@ func (a *app) open(args []string) error {
 		return fmt.Errorf("--fresh cannot be combined with --resume or --thread")
 	}
 	if a.config.CodexDisabled() {
-		if harness == "" && stored.Agents[name].Launch == nil && opts.Remote == "" && !opts.NoSandbox {
+		if harness == "" && a.config.DefaultHarness == "" && stored.Agents[name].Launch == nil && opts.Remote == "" && !opts.NoSandbox {
 			// Nothing asked for Codex: the built-in default follows the policy.
 			opts.Codex = false
 		} else if opts.Codex && !allowCodex {

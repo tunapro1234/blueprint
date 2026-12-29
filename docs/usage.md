@@ -368,7 +368,9 @@ closes its pane; detaching keeps it alive.
 **`bp open <name> <directory>`** opens a managed agent in a detached tmux
 session and records its launch in the agent book: folder, harness,
 conversation, permission mode, model, effort, search flags and parent. Without
-a harness flag it starts Codex (Claude when `codex.disabled` is set). Claude
+a harness flag (and when the agent has no recorded launch yet) it starts
+`defaultHarness` from config, or Codex when unset (Claude when `codex.disabled`
+is set). Claude
 agents opened this way run with `--dangerously-skip-permissions`; use `bp run`
 to keep Claude's own permission prompts. Codex keeps its sandbox unless you
 pass `--no-sandbox`. More options: `--resume|--fresh`, `--thread <id>`,

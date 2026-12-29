@@ -34,8 +34,12 @@ type Config struct {
 	// Remote Control (/remote-control + /rename). Off by default: a session
 	// opens without it, and a resumed session that reconnects on its own is
 	// disconnected again.
-	RemoteControlOnOpen bool                    `json:"remoteControlOnOpen" yaml:"remoteControlOnOpen"`
-	Path                string                  `json:"-" yaml:"-"`
+	RemoteControlOnOpen bool `json:"remoteControlOnOpen" yaml:"remoteControlOnOpen"`
+	// DefaultHarness selects the harness bp open uses when no explicit harness
+	// flag is given and the agent has no recorded launch yet. Empty keeps the
+	// built-in default (codex, or claude when codex.disabled is set).
+	DefaultHarness string                  `json:"defaultHarness,omitempty" yaml:"defaultHarness,omitempty"`
+	Path           string                  `json:"-" yaml:"-"`
 	Home                string                  `json:"-" yaml:"-"`
 	Legacy              bool                    `json:"-" yaml:"-"`
 	MsgqRoot            string                  `json:"msgqRoot" yaml:"msgqRoot"`
@@ -276,6 +280,15 @@ type GuardHooksConfig struct {
 	Canaries []string `json:"canaries,omitempty" yaml:"canaries,omitempty"`
 }
 
+func validateDefaultHarness(value string) error {
+	switch value {
+	case "", "agy", "claude", "codex", "opencode", "hermes":
+		return nil
+	default:
+		return fmt.Errorf("must be agy, claude, codex, opencode, or hermes, not %q", value)
+	}
+}
+
 func validateGuardHooks(g *GuardHooksConfig) error {
 	if g == nil {
 		return nil
@@ -316,6 +329,7 @@ type overrides struct {
 	LocalMouse          *bool                    `json:"localMouse" yaml:"localMouse"`
 	LocalObservation    *bool                    `json:"localObservation" yaml:"localObservation"`
 	RemoteControlOnOpen *bool                    `json:"remoteControlOnOpen" yaml:"remoteControlOnOpen"`
+	DefaultHarness      *string                  `json:"defaultHarness" yaml:"defaultHarness"`
 	MsgqRoot            *string                  `json:"msgqRoot" yaml:"msgqRoot"`
 	Agentbooks          *[]string                `json:"agentbooks" yaml:"agentbooks"`
 	TokenAgentbooks     *[]string                `json:"tokenAgentbooks" yaml:"tokenAgentbooks"`
@@ -529,6 +543,9 @@ func loadWithWarning(getenv func(string) string, stat func(string) (os.FileInfo,
 	if err := validateGuardHooks(result.GuardHooks); err != nil {
 		return Config{}, fmt.Errorf("parse %s: guardHooks: %w", path, err)
 	}
+	if err := validateDefaultHarness(result.DefaultHarness); err != nil {
+		return Config{}, fmt.Errorf("parse %s: defaultHarness: %w", path, err)
+	}
 	if result.Announce.RatePerMinute < 0 {
 		return Config{}, fmt.Errorf("parse %s: announce: ratePerMinute must be 0 (deliver at once) or a positive number of agents per minute", path)
 	}
@@ -699,6 +716,9 @@ func apply(result *Config, values overrides) {
 	}
 	if values.RemoteControlOnOpen != nil {
 		result.RemoteControlOnOpen = *values.RemoteControlOnOpen
+	}
+	if values.DefaultHarness != nil {
+		result.DefaultHarness = *values.DefaultHarness
 	}
 	if values.MsgqRoot != nil {
 		result.MsgqRoot = *values.MsgqRoot

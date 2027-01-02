@@ -86,6 +86,12 @@ func ConfigureLocalBar(ctx context.Context, client *bptmux.Client, cfg config.Co
 			return fmt.Errorf("configure bp bar for %s: %w", name, err)
 		}
 	}
+	if cfg.LocalMouse {
+		// Allow alt-screen TUIs (such as agy) to forward OSC 52 clipboard
+		// copies and OSC 9 notifications through tmux 3.3+. Best-effort so
+		// older tmux versions without allow-passthrough still succeed.
+		_ = client.SetOption(ctx, "="+name+":", "allow-passthrough", "on")
+	}
 	return nil
 }
 

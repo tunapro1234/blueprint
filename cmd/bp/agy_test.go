@@ -66,16 +66,15 @@ func TestAgyObservation(t *testing.T) {
 	}
 	rawSettings, err := os.ReadFile(args[1])
 	if err != nil || !strings.Contains(string(rawSettings), `"altScreenMode":"always"`) ||
-		!strings.Contains(string(rawSettings), `"showFeedbackSurvey":false`) ||
-		!strings.Contains(string(rawSettings), `"copyOnSelect":false`) {
-		t.Fatalf("expected default altScreenMode/showFeedbackSurvey/copyOnSelect, got %q err=%v", string(rawSettings), err)
+		!strings.Contains(string(rawSettings), `"showFeedbackSurvey":false`) {
+		t.Fatalf("expected default altScreenMode/showFeedbackSurvey, got %q err=%v", string(rawSettings), err)
 	}
 	// Explicit user settings must be preserved instead of overridden.
 	userCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	if err := os.MkdirAll(userCfgDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(userCfgDir, "settings.json"), []byte(`{"altScreenMode":"never","showFeedbackSurvey":true,"copyOnSelect":true}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(userCfgDir, "settings.json"), []byte(`{"altScreenMode":"never","showFeedbackSurvey":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	argsKeep, obsKeep, err := agyObservationArgs([]string{"--sandbox"}, "bp _observe test agy", path)
@@ -84,8 +83,7 @@ func TestAgyObservation(t *testing.T) {
 	}
 	rawKeep, err := os.ReadFile(argsKeep[1])
 	if err != nil || strings.Contains(string(rawKeep), "altScreenMode") ||
-		strings.Contains(string(rawKeep), "showFeedbackSurvey") ||
-		strings.Contains(string(rawKeep), "copyOnSelect") {
+		strings.Contains(string(rawKeep), "showFeedbackSurvey") {
 		t.Fatalf("user agy settings were overridden: %q err=%v", string(rawKeep), err)
 	}
 	got := recordedSessionArgs(append([]string{"lab-test", "agy", path, "/bin/agy"}, args...))

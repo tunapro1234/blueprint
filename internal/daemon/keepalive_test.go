@@ -88,6 +88,7 @@ func TestKeepaliveUsesManagedLauncherAndBarForAgy(t *testing.T) {
 		}
 		for _, want := range []string{
 			"set-option -t =main-agy: mouse on",
+			"set-option -t =main-agy: allow-passthrough on",
 			"set-option -t =main-agy: status on",
 			"set-option -t =main-agy: status-style bg=colour236,fg=colour231",
 			"set-option -t =main-agy: status-left #{?@bp-name,#{@bp-name},#(",

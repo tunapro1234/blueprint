@@ -218,6 +218,101 @@ func AgyBlock(pane string) string {
 	return ""
 }
 
+// AgyFeedbackSurvey reports whether an agy pane is currently displaying the
+// inline CLI experience survey banner ("How's the CLI experience so far? ...
+// [1] Good  [2] Fine  [3] Bad  [0] Skip") in place of the composer. Transcript
+// quotes above a live composer are ignored because agyComposerBox returns true.
+func AgyFeedbackSurvey(pane string) bool {
+	if agyPhase(pane) == "" || AgyBlock(pane) != "" {
+		return false
+	}
+	if _, _, hasBox := agyComposerBox(pane); hasBox {
+		return false
+	}
+	rows := strings.Split(strings.TrimRight(pane, " \r\t\n"), "\n")
+	// Locate the status row ("bp agy · ...") at the bottom.
+	statusRow := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], "")) != "" {
+			statusRow = i
+			break
+		}
+	}
+	if statusRow < 2 {
+		return false
+	}
+	// Scan upward across the footer and the inline survey banner (at most 8
+	// non-empty rows above the status line).
+	nonEmpty := 0
+	qRow, oRow := -1, -1
+	for i := statusRow - 1; i >= 0 && nonEmpty < 8; i-- {
+		raw := strings.TrimSpace(ansiSeq.ReplaceAllString(rows[i], ""))
+		if raw == "" {
+			continue
+		}
+		nonEmpty++
+		lower := strings.ToLower(raw)
+		if agyRowHasDialogHint(raw) && !agyWorkingCancelFooter(raw) {
+			return false
+		}
+		// Skip the normal footer row directly above "bp agy · ...".
+		if nonEmpty == 1 {
+			insertFooter := raw == "-- INSERT --" || strings.HasPrefix(raw, "-- INSERT -- ")
+			if strings.HasPrefix(raw, "? for shortcuts") || insertFooter || strings.Contains(raw, " · ") {
+				continue
+			}
+		}
+		if oRow < 0 && strings.Contains(raw, "[0] Skip") && strings.Contains(raw, "[1]") {
+			oRow = i
+			continue
+		}
+		if oRow >= 0 && qRow < 0 && strings.Contains(lower, "how's the cli experience so far?") {
+			if oRow-i <= 2 {
+				qRow = i
+				break
+			}
+		}
+		if oRow < 0 && (strings.HasPrefix(raw, ">") || strings.HasPrefix(raw, "❯") || strings.HasPrefix(raw, "›")) {
+			return false
+		}
+	}
+	return qRow >= 0 && oRow > qRow
+}
+
+// DismissAgyFeedbackSurvey sends literal "0" ([0] Skip) to an agy pane that is
+// showing the inline feedback survey banner and waits for the banner to clear.
+// The caller should hold the pane lock.
+func (c *Client) DismissAgyFeedbackSurvey(ctx context.Context, session string) (bool, error) {
+	cmd, err := c.PaneCommand(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	if cmd != "agy" {
+		return false, nil
+	}
+	pane, err := c.Capture(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	if !AgyFeedbackSurvey(pane) {
+		return false, nil
+	}
+	if _, err := c.run(ctx, nil, "send-keys", "-t", "="+session+":", "-l", "0"); err != nil {
+		return false, err
+	}
+	for wait := 0; wait < 6; wait++ {
+		c.sleep(250 * time.Millisecond)
+		pane, err := c.Capture(ctx, session)
+		if err != nil {
+			return false, err
+		}
+		if !AgyFeedbackSurvey(pane) {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("Antigravity feedback survey remained open after sending 0 (Skip)")
+}
+
 // Only the last nonblank row can be bp's status line. A transcript quote
 // above the editor never enables delivery.
 func agyPhase(pane string) string {

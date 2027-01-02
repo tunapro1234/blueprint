@@ -46,6 +46,18 @@ func agyObservationArgs(args []string, command, path string) ([]string, string, 
 	if s["altScreenMode"] == nil {
 		layer["altScreenMode"] = "always"
 	}
+	// Suppress the inline CLI feedback survey ("How's the CLI experience so
+	// far? [1] Good [2] Fine [3] Bad [0] Skip") which replaces the composer
+	// and stalls bp delivery until skipped, unless the user opted in.
+	if s["showFeedbackSurvey"] == nil {
+		layer["showFeedbackSurvey"] = false
+	}
+	// Disable auto-copy-on-release in alt-screen mode by default so mouse
+	// selections stay highlighted for manual copy instead of immediately
+	// clearing on release, unless the user explicitly configured copyOnSelect.
+	if s["copyOnSelect"] == nil {
+		layer["copyOnSelect"] = false
+	}
 	settings, _ := json.Marshal(layer)
 	settingsPath := filepath.Join(filepath.Dir(path), "settings.json")
 	if err := os.WriteFile(settingsPath, settings, 0600); err != nil {

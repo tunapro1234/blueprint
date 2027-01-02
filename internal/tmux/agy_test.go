@@ -749,3 +749,85 @@ func TestAgyActiveItemsTrayBelowComposer(t *testing.T) {
 		t.Fatalf("non-tray dialog block between borders was accepted as ready")
 	}
 }
+
+func TestAgyFeedbackSurveyDetectionAndDismiss(t *testing.T) {
+	surveyPane := strings.Join([]string{
+		"  Bilinen köprü bildirimi kuyruktan düştü.",
+		"",
+		"How's the CLI experience so far? Help us improve:",
+		"[1] Good  [2] Fine  [3] Bad  [0] Skip",
+		"",
+		"-- INSERT -- ? for shortcuts                          Gemini 4 Neon · high",
+		"bp agy · idle",
+		"",
+	}, "\n")
+	if !AgyFeedbackSurvey(surveyPane) {
+		t.Fatal("expected AgyFeedbackSurvey to match inline survey banner")
+	}
+	if AgyReady(surveyPane) {
+		t.Fatal("survey pane must not be treated as composer-ready")
+	}
+
+	// Transcript quoting the survey text above a normal composer must NOT match.
+	sep := strings.Repeat("─", 40)
+	quotedInTranscript := strings.Join([]string{
+		"How's the CLI experience so far? Help us improve:",
+		"[1] Good  [2] Fine  [3] Bad  [0] Skip",
+		sep,
+		">",
+		sep,
+		"-- INSERT -- ? for shortcuts                          Gemini 4 Neon · high",
+		"bp agy · idle",
+		"",
+	}, "\n")
+	if AgyFeedbackSurvey(quotedInTranscript) {
+		t.Fatal("transcript quote above live composer falsely matched AgyFeedbackSurvey")
+	}
+
+	// A modal dialog footer must fail closed.
+	modalPane := strings.Replace(surveyPane, "-- INSERT -- ? for shortcuts", "enter to confirm · esc to cancel", 1)
+	if AgyFeedbackSurvey(modalPane) {
+		t.Fatal("modal dialog footer falsely matched AgyFeedbackSurvey")
+	}
+
+	// DismissAgyFeedbackSurvey sends literal 0 and confirms the survey clears.
+	idlePane := strings.Join([]string{
+		"Antigravity CLI",
+		sep,
+		">",
+		sep,
+		"-- INSERT -- ? for shortcuts                          Gemini 4 Neon · high",
+		"bp agy · idle",
+		"",
+	}, "\n")
+	state := surveyPane
+	var sent []string
+	c := &Client{
+		Sleep: func(time.Duration) {},
+		exec: func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+			switch args[0] {
+			case "display-message":
+				return []byte("agy\n"), nil
+			case "capture-pane":
+				return []byte(state), nil
+			case "send-keys":
+				sent = append(sent, strings.Join(args, " "))
+				state = idlePane
+				return nil, nil
+			}
+			return nil, nil
+		},
+	}
+	dismissed, err := c.DismissAgyFeedbackSurvey(context.Background(), "server-necati-agy")
+	if err != nil || !dismissed {
+		t.Fatalf("DismissAgyFeedbackSurvey = (%v, %v), want (true, nil)", dismissed, err)
+	}
+	if len(sent) != 1 || sent[0] != "send-keys -t =server-necati-agy: -l 0" {
+		t.Fatalf("sent keys = %v, want single literal 0", sent)
+	}
+	// Second call on now-idle pane is a no-op.
+	dismissed, err = c.DismissAgyFeedbackSurvey(context.Background(), "server-necati-agy")
+	if err != nil || dismissed || len(sent) != 1 {
+		t.Fatalf("idle DismissAgyFeedbackSurvey = (%v, %v) sent=%v", dismissed, err, sent)
+	}
+}

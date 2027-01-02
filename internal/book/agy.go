@@ -90,7 +90,11 @@ func agyRuntime(agent Agent, p bptmux.PaneProcess, pane string, a *cache.Activit
 		a.State = "working"
 	case "idle":
 		if !bptmux.AgyReady(pane) {
-			a.Reason = "Antigravity composer unavailable"
+			if bptmux.AgyFeedbackSurvey(pane) {
+				a.Reason = "Antigravity feedback survey is open"
+			} else {
+				a.Reason = "Antigravity composer unavailable"
+			}
 			return s
 		}
 		// Match Claude/Codex: an idle agent with unsent composer text still has

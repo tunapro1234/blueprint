@@ -163,3 +163,48 @@ func TestAgyQClearErasesChipsAndVerbatimLeftovers(t *testing.T) {
 		})
 	}
 }
+
+type surveyDismissTarget struct {
+	*fakeTarget
+	dismissCalls int
+	afterDismiss string
+}
+
+func (s *surveyDismissTarget) DismissAgyFeedbackSurvey(_ context.Context, _ string) (bool, error) {
+	s.dismissCalls++
+	s.pane = s.afterDismiss
+	return true, nil
+}
+
+func TestAgyDispatchDismissesFeedbackSurveyAndDelivers(t *testing.T) {
+	q := New(t.TempDir())
+	q.Binding = func(string) string { return "agy:12345678-1234-1234-1234-123456789abc:42" }
+	surveyPane := "Response text\n\nHow's the CLI experience so far? Help us improve:\n[1] Good  [2] Fine  [3] Bad  [0] Skip\n\n-- INSERT -- ? for shortcuts   Gemini 4 Neon · high\nbp agy · idle\n"
+	target := &surveyDismissTarget{
+		fakeTarget: &fakeTarget{
+			alive: true,
+			pane:  surveyPane,
+		},
+		afterDismiss: agyIdlePane(""),
+	}
+	q.RuntimeBlock = func(string, bool) string {
+		if bptmux.AgyFeedbackSurvey(target.pane) {
+			return "Antigravity feedback survey is open"
+		}
+		return ""
+	}
+	id, err := q.Enqueue("server-necati-agy", "whatsapp", "ping after survey")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Dispatch(context.Background(), target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if target.dismissCalls != 1 {
+		t.Fatalf("dismissCalls=%d, want 1", target.dismissCalls)
+	}
+	status, ok := q.Finished(id)
+	if !ok || !IsVerifiedDelivery(status) {
+		t.Fatalf("finished=%v status=%q, want verified delivery right after survey skip", ok, status)
+	}
+}

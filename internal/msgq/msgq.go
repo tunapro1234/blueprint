@@ -991,6 +991,12 @@ type Target interface {
 	SubmitStuck(context.Context, string, []string) (bool, error)
 }
 
+// agySurveyDismisser is an optional Target capability implemented by tmux.Client
+// to skip Antigravity's inline CLI experience survey ([0] Skip) before delivery.
+type agySurveyDismisser interface {
+	DismissAgyFeedbackSurvey(context.Context, string) (bool, error)
+}
+
 // PendingFor returns the queued message texts for one target, oldest first.
 //
 // They exist for a single purpose: handing them to the delivery step so it can
@@ -2454,6 +2460,24 @@ func (q *Queue) dispatchRecord(ctx context.Context, target Target, rec record, l
 		// Nothing is known about this pane, so nothing younger may pass it either.
 		line.block(rec.ID)
 		return
+	}
+	// If Antigravity's inline CLI feedback survey is covering the prompt, skip
+	// it with [0] Skip under the pane lock we already hold, then re-read the
+	// pane so delivery proceeds without waiting for a periodic sweep.
+	if bptmux.AgyFeedbackSurvey(pane) {
+		if dismisser, ok := target.(agySurveyDismisser); ok {
+			if dismissed, derr := dismisser.DismissAgyFeedbackSurvey(ctx, rec.To); derr == nil && dismissed {
+				if report != nil {
+					report("msgq: dismissed Antigravity feedback survey on " + rec.To + " with [0] Skip")
+				}
+				pane, captureErr = target.Capture(ctx, rec.To)
+				paneAnsi, ansiErr = target.CaptureAnsi(ctx, rec.To)
+				if captureErr != nil || ansiErr != nil {
+					line.block(rec.ID)
+					return
+				}
+			}
+		}
 	}
 	// Two gates, one verdict. The screen is asked first because it is free and
 	// answers for every pane type; the transcript is asked only when the screen says

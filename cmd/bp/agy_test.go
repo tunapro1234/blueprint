@@ -65,15 +65,17 @@ func TestAgyObservation(t *testing.T) {
 		t.Fatal(stat, err)
 	}
 	rawSettings, err := os.ReadFile(args[1])
-	if err != nil || !strings.Contains(string(rawSettings), `"altScreenMode":"always"`) {
-		t.Fatalf("expected default altScreenMode=always, got %q err=%v", string(rawSettings), err)
+	if err != nil || !strings.Contains(string(rawSettings), `"altScreenMode":"always"`) ||
+		!strings.Contains(string(rawSettings), `"showFeedbackSurvey":false`) ||
+		!strings.Contains(string(rawSettings), `"copyOnSelect":false`) {
+		t.Fatalf("expected default altScreenMode/showFeedbackSurvey/copyOnSelect, got %q err=%v", string(rawSettings), err)
 	}
-	// Explicit user altScreenMode must be preserved instead of overridden.
+	// Explicit user settings must be preserved instead of overridden.
 	userCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	if err := os.MkdirAll(userCfgDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(userCfgDir, "settings.json"), []byte(`{"altScreenMode":"never"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(userCfgDir, "settings.json"), []byte(`{"altScreenMode":"never","showFeedbackSurvey":true,"copyOnSelect":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	argsKeep, obsKeep, err := agyObservationArgs([]string{"--sandbox"}, "bp _observe test agy", path)
@@ -81,8 +83,10 @@ func TestAgyObservation(t *testing.T) {
 		t.Fatal(argsKeep, obsKeep, err)
 	}
 	rawKeep, err := os.ReadFile(argsKeep[1])
-	if err != nil || strings.Contains(string(rawKeep), "altScreenMode") {
-		t.Fatalf("user altScreenMode was overridden: %q err=%v", string(rawKeep), err)
+	if err != nil || strings.Contains(string(rawKeep), "altScreenMode") ||
+		strings.Contains(string(rawKeep), "showFeedbackSurvey") ||
+		strings.Contains(string(rawKeep), "copyOnSelect") {
+		t.Fatalf("user agy settings were overridden: %q err=%v", string(rawKeep), err)
 	}
 	got := recordedSessionArgs(append([]string{"lab-test", "agy", path, "/bin/agy"}, args...))
 	if !reflect.DeepEqual(got, []string{"--sandbox"}) {
